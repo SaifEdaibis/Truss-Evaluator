@@ -1,12 +1,12 @@
 """Validated API response contracts."""
 from typing import Literal
 
-from pydantic import BaseModel, Field, root_validator
+from pydantic import BaseModel, Field, FiniteFloat, model_validator
 
 
 Difficulty = Literal["easy", "medium", "hard"]
 Family = Literal["warren", "pratt", "howe", "gable", "polygonal", "crossing", "diamond", "k_braced"]
-ProblemType = Literal["reactions", "joints", "sections", "zero_force"]
+ProblemType = Literal["reactions", "joints", "sections", "zero_force", "mixed"]
 
 
 class JointResponse(BaseModel):
@@ -28,17 +28,17 @@ class SupportResponse(BaseModel):
 
 class LoadResponse(BaseModel):
     joint: str
-    fx: float
-    fy: float
+    fx: FiniteFloat
+    fy: FiniteFloat
 
-    @root_validator(skip_on_failure=True)
-    def require_nonzero_axis_aligned_load(cls, values):
-        fx, fy = values.get("fx"), values.get("fy")
+    @model_validator(mode="after")
+    def require_nonzero_axis_aligned_load(self):
+        fx, fy = self.fx, self.fy
         if fx == 0 and fy == 0:
             raise ValueError("Applied loads must be nonzero")
         if fx != 0 and fy != 0:
             raise ValueError("Applied loads must be horizontal or vertical")
-        return values
+        return self
 
 
 class TrussResponse(BaseModel):
@@ -51,6 +51,7 @@ class TrussResponse(BaseModel):
 
 
 class ProblemResponse(BaseModel):
+    problem_id: str
     problem: TrussResponse
     seed: int
     difficulty: Difficulty
@@ -65,6 +66,7 @@ class EquationTerm(BaseModel):
 
 
 class EquilibriumEquation(BaseModel):
+    joint: str | None = None
     axis: Literal["x", "y", "moment"]
     terms: list[EquationTerm]
     rhs: float
@@ -85,6 +87,7 @@ class SectionData(BaseModel):
 
 
 class SolutionStep(BaseModel):
+    joint: str | None = None
     title: str
     detail: str
     values: dict[str, float] | None = None

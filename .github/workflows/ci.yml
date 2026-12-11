@@ -14,8 +14,9 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: backend/requirements.txt
-      - run: python -m pip install -r backend/requirements.txt
+      - run: python -m pip install -r backend/requirements-dev.txt
       - run: python -m pytest -q
+      - run: python -m backend.audit
 
   frontend:
     runs-on: ubuntu-latest
@@ -31,3 +32,12 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run build
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r ../backend/requirements-dev.txt
+      - run: npx playwright-core install --with-deps chromium
+      - run: node tests/browser.mjs
+        env:
+          TEST_BROWSER: chromium
+          TEST_PYTHON: python

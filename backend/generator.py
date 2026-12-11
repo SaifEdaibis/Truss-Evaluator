@@ -1,10 +1,10 @@
 """Seeded generation of textbook-style, determinate truss templates."""
 from __future__ import annotations
 
-from math import hypot
+from collections import Counter
 import random
 
-from .truss import Joint, Load, Member, Support, Truss, solve_truss, validate_truss
+from .truss import Joint, Load, Member, Support, Truss, solve_truss, InvalidTruss
 
 
 FAMILIES = ("warren", "pratt", "howe", "gable", "polygonal", "crossing", "diamond", "k_braced")
@@ -40,6 +40,11 @@ def _make_geometry(rng: random.Random, family: str, panels: int):
     widths = [rng.choice(panel_options) for _ in range(panels)]
     if panels > 1 and len(set(widths)) == 1:
         widths[-1] = panel_options[(panel_options.index(widths[-1]) + 1) % len(panel_options)]
+    if family == "gable":
+        # Each roof face is straight. Equal runs on that face give equal
+        # half-metre rises; different runs on opposite faces allow asymmetry.
+        ridge = rng.randint(1, panels - 1)
+        widths = [widths[0]] * ridge + [widths[-1]] * (panels-ridge)
     bottom_x = [0.0]
     for width in widths:
         bottom_x.append(bottom_x[-1] + width)
@@ -51,14 +56,8 @@ def _make_geometry(rng: random.Random, family: str, panels: int):
         # Purposeful coordinate profiles: roofs are sloped by construction;
         # standard Pratt/Howe/crossing templates retain level chords.
         if family == "gable":
-            peak_index = rng.randint(1, panels - 1)
-            left_eave = rng.choice((1.5, 2.0, 2.5))
-            right_eave = rng.choice((1.5, 2.0, 2.5))
-            peak_x = bottom_x[peak_index]
-            upper = [(x, _half_metre(left_eave + (height-left_eave)*x/peak_x)
-                      if x <= peak_x else
-                      _half_metre(height + (right_eave-height)*(x-peak_x)/(bottom_x[-1]-peak_x)))
-                     for x in bottom_x]
+            ridge_height = height + 0.5 * max(ridge, panels-ridge)
+            upper = [(x, ridge_height - 0.5 * abs(i-ridge)) for i, x in enumerate(bottom_x)]
         elif family == "polygonal":
             peak_index = rng.randint(max(1, panels // 2), min(panels - 1, (panels + 1) // 2 + 1))
             peak_x = bottom_x[peak_index]
@@ -174,7 +173,7 @@ def _loads(rng: random.Random, truss: Truss, lower_ids: list[str], upper_ids: li
     count = min(count, len(eligible))
     selected = rng.sample(eligible, count)
     loads = []
-    for i, joint_id in enumerate(selected):
+    for joint_id in selected:
         magnitude = rng.choice((6.0, 8.0, 10.0, 12.0, 15.0)) * (1.0 if difficulty == "easy" else 1.25 if difficulty == "medium" else 1.5)
         axis = rng.choice(("x", "y"))
         sign = rng.choice((-1.0, 1.0))
@@ -201,14 +200,23 @@ def _loads(rng: random.Random, truss: Truss, lower_ids: list[str], upper_ids: li
         members.extend((q_to_bottom, q_to_adjacent))
         joints.append(q)
         magnitude = rng.choice((6.0, 8.0, 10.0))
-        length = hypot(p_bottom.x-q.x, p_bottom.y-q.y)
-        loads.append(Load(q.id, magnitude*(p_bottom.x-q.x)/length,
-                          magnitude*(p_bottom.y-q.y)/length))
+        loads.append(Load(q.id, -magnitude, 0.0))
     return Truss(tuple(joints), tuple(members), truss.supports, tuple(loads), truss.name, truss.non_joint_crossings)
 
 
-def generate_truss(seed: int | None = None, difficulty: str = "easy", family: str | None = None,
-                   include_zero_force: bool | None = None, method: str = "joints") -> Truss:
+def reasoning_score(truss: Truss) -> int:
+    """Count load resultants, mixed axes, eccentric horizontal loads and web complexity."""
+    loads = truss.loads
+    coords = {joint.id: joint for joint in truss.joints}
+    datum = min(j.y for j in truss.joints)
+    return (len(loads) + int(any(l.fx for l in loads) and any(l.fy for l in loads))
+            + int(any(l.fx and coords[l.joint].y != datum for l in loads))
+            + int(len({j.y for j in truss.joints}) > 2 or bool(truss.non_joint_crossings)))
+
+
+def generate_solved(seed: int | None = None, difficulty: str = "easy", family: str | None = None,
+                   include_zero_force: bool | None = None, method: str = "joints",
+                   rejections: Counter | None = None) -> tuple[Truss, dict]:
     """Create and independently validate a randomly loaded determinate truss.
 
     The returned structure is accepted only after rank, solve, per-joint balance,
@@ -222,23 +230,28 @@ def generate_truss(seed: int | None = None, difficulty: str = "easy", family: st
     if method not in ("joints", "sections"):
         raise ValueError("method must be joints or sections")
     low, high = DIFFICULTY_PANELS[difficulty]
-    if family in ("diamond", "k_braced"):
-        # Keep added internal joints within the project’s 15-joint target,
-        # including the optional zero-force overhang joint.
-        high = min(high, 5)
     for _ in range(40):
         sampled_family = rng.choice(FAMILIES)
         chosen_family = family or sampled_family
-        panels = rng.randint(low, high)
+        panels = rng.randint(low, min(high, 5) if chosen_family in ("diamond", "k_braced") else high)
         zero_case = include_zero_force if include_zero_force is not None else rng.random() < 0.22
         base, lower, upper = _base_truss(rng, chosen_family, panels, rng.random() < 0.5)
         candidate = _loads(rng, base, lower, upper, difficulty, zero_case)
         try:
-            validate_truss(candidate)
+            score = reasoning_score(candidate)
+            low_score, high_score = {"easy": (1, 5), "medium": (3, 7), "hard": (5, 9)}[difficulty]
+            if not low_score <= score <= high_score:
+                raise InvalidTruss("Outside requested reasoning band")
             result = solve_truss(candidate, method=method)
             if zero_case and "zero" not in result["force_type"].values():
-                continue
-            return candidate
-        except (ValueError, ArithmeticError):
-            continue
+                raise InvalidTruss("Missing requested zero member")
+            return candidate, result
+        except InvalidTruss as exc:
+            if rejections is not None:
+                rejections[str(exc)] += 1
     raise RuntimeError("Unable to generate a stable, determinate truss after 40 attempts")
+
+
+def generate_truss(seed: int | None = None, difficulty: str = "easy", family: str | None = None,
+                   include_zero_force: bool | None = None, method: str = "joints") -> Truss:
+    return generate_solved(seed, difficulty, family, include_zero_force, method)[0]

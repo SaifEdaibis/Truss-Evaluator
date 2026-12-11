@@ -1,12 +1,12 @@
 export type Joint={id:string;x:number;y:number};
 export type Family='warren'|'pratt'|'howe'|'gable'|'polygonal'|'crossing'|'diamond'|'k_braced';
-export type ProblemType='reactions'|'joints'|'sections'|'zero_force';
+export type ProblemType='reactions'|'joints'|'sections'|'zero_force'|'mixed';
 export type Problem={name:string;joints:Joint[];members:{id:string;start:string;end:string}[];supports:{joint:string;kind:'pin'|'roller'}[];loads:{joint:string;fx:number;fy:number}[];non_joint_crossings?:string[][]};
-export type StepEquation={axis:'x'|'y'|'moment';terms:{unknown:string;coefficient:number}[];rhs:number};
+export type StepEquation={joint?:string;axis:'x'|'y'|'moment';terms:{unknown:string;coefficient:number}[];rhs:number};
 export type Section={joint_ids:string[];member_ids:string[];pivot_joint:string};
-export type Step={title:string;detail:string;values?:Record<string,number>;equations?:StepEquation[];members?:{member:string;fx_coefficient:number;fy_coefficient:number;force:number;moment_coefficient?:number}[];section?:Section;show_reactions?:boolean};
+export type Step={joint?:string;title:string;detail:string;values?:Record<string,number>;equations?:StepEquation[];members?:{member:string;fx_coefficient:number;fy_coefficient:number;force:number;moment_coefficient?:number}[];section?:Section;show_reactions?:boolean};
 export type Solution={member_forces:Record<string,number>;reactions:Record<string,number>;force_type:Record<string,'tension'|'compression'|'zero'>;steps:Step[];checks:Record<string,number>;method:'joints'|'sections'};
-export type ProblemResponse={problem:Problem;seed:number;difficulty:'easy'|'medium'|'hard';family:Family;problem_type:ProblemType;target_members?:string[]|null};
+export type ProblemResponse={problem_id:string;problem:Problem;seed:number;difficulty:'easy'|'medium'|'hard';family:Family;problem_type:ProblemType;target_members?:string[]|null};
 
 export function memberName(problem:Problem, id:string):string{
  const member=problem.members.find(candidate=>candidate.id===id);
@@ -29,13 +29,27 @@ async function request<T>(path:string):Promise<T>{
  return response.json() as Promise<T>;
 }
 
-export function fetchProblem(difficulty:ProblemResponse['difficulty'],family:Family|'random',problemType:ProblemType):Promise<ProblemResponse>{
- const params=new URLSearchParams({difficulty,problem_type:problemType});if(family!=='random')params.set('family',family);
- return request(`/api/problem?${params.toString()}`);
+export async function fetchProblem(difficulty:ProblemResponse['difficulty'],family:Family|'random',problemType:ProblemType,seed?:number):Promise<ProblemResponse>{
+ const params=new URLSearchParams({version:"v1",difficulty,problem_type:problemType});if(seed!==undefined)params.set("seed",String(seed));if(family!=='random')params.set('family',family);
+ const result=await request<ProblemResponse>(`/api/problem?${params.toString()}`);
+ const p=result?.problem;
+ if(!p || !Array.isArray(p.joints) || !p.joints.length || !Array.isArray(p.members) ||
+    !Array.isArray(p.supports) || !Array.isArray(p.loads) || typeof result.problem_id!=='string')
+   throw new Error('The API returned an incomplete problem. Generate another problem.');
+ const ids=new Set(p.joints.map(j=>j.id));
+ if(p.joints.some(j=>!Number.isFinite(j.x)||!Number.isFinite(j.y)) ||
+    p.members.some(m=>!ids.has(m.start)||!ids.has(m.end)) ||
+    p.supports.some(s=>!ids.has(s.joint)) ||
+    p.loads.some(l=>!ids.has(l.joint)||!Number.isFinite(l.fx)||!Number.isFinite(l.fy)||(l.fx===0)===(l.fy===0)))
+   throw new Error('The API returned invalid geometry or loads.');
+ return result;
 }
 
 export async function fetchSolution(problem:ProblemResponse,method:'joints'|'sections'):Promise<Solution>{
- const params=new URLSearchParams({difficulty:problem.difficulty,family:problem.family,problem_type:problem.problem_type,method});
+ const params=new URLSearchParams({version:problem.problem_id.split(".")[0],difficulty:problem.difficulty,family:problem.family,problem_type:problem.problem_type,method});
  const result=await request<{solution:Solution}>(`/api/problem/${problem.seed}/solution?${params.toString()}`);
- return result.solution;
+ const solution=result?.solution;
+ if(!solution || !Array.isArray(solution.steps) || !solution.reactions || !solution.member_forces || !solution.force_type)
+   throw new Error('The worked solution is incomplete. Try again.');
+ return solution;
 }

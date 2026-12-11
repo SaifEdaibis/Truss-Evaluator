@@ -74,3 +74,32 @@ def test_api_rejects_unknown_family_difficulty_and_problem_type():
     assert client.get("/api/problem", params={"family": "kingpost"}).status_code == 422
     assert client.get("/api/problem", params={"difficulty": "expert"}).status_code == 422
     assert client.get("/api/problem", params={"problem_type": "bending"}).status_code == 422
+
+
+@pytest.mark.parametrize("task", ["mixed", "sections", "reactions", "joints", "zero_force"])
+def test_versioned_practice_replay(task):
+    params = dict(seed=412, difficulty="hard", family="diamond", problem_type=task, version="v1")
+    body = client.get("/api/problem", params=params).json()
+    assert body["problem_id"] == f"v1.412.hard.diamond.{task}"
+    assert body == client.get("/api/problem", params=params).json()
+    method = "sections" if task in ("mixed", "sections") else "joints"
+    result = client.get("/api/problem/412/solution", params={**params, "method": method}).json()["solution"]
+    if task == "reactions":
+        assert len(result["steps"]) == 1
+    if method == "sections":
+        cut = next(step["section"] for step in result["steps"] if step["section"])
+        assert body["target_members"] == cut["member_ids"]
+    if task in ("mixed", "zero_force"):
+        assert any("Zero-force member at" in step["title"] for step in result["steps"])
+
+
+def test_unknown_generator_version_rejected():
+    assert client.get("/api/problem", params={"version":"v999"}).status_code == 422
+
+
+def test_v1_mixed_problem_geometry_and_loads_fixture():
+    import hashlib
+    import json
+    truss = generate_truss(412, "hard", "diamond", True, "sections")
+    payload = json.dumps(truss.to_dict(), sort_keys=True).encode()
+    assert hashlib.sha256(payload).hexdigest() == "8a398ca74446e8677d3599a591f2de307bd2d26471b5858ba8807d8220be99de"

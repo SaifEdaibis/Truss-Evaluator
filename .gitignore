@@ -20,3 +20,5 @@ frontend/*.tsbuildinfo
 .vscode/
 .idea/
 *.log
+
+frontend/.artifacts/

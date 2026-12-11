@@ -1,22 +1,15 @@
-import { useId } from 'react';
+import { useId, useState } from 'react';
 import type { Problem, Section } from '../api';
 import { arrowTextCandidates, candidateScore, DIAGRAM_TYPE, measureTextWidth, segmentRectGap,
   textCandidate, type Candidate, type Point, type Rect, type Segment } from './diagramLayout';
 import { buildVerticalDimensionPlan, type DimensionLabel } from './geometryDimensions';
 
-type Props = { problem: Problem; section?: Section; reactions?: Record<string, number>; showReactions?: boolean };
-type Force = { load: Problem['loads'][number]; number: number; start: Point; end: Point; text: string };
+type Props = { problem: Problem; section?: Section; joint?: string; reactions?: Record<string, number>; showReactions?: boolean };
+type Force = { load: Problem['loads'][number]; number: number; start: Point; end: Point; leader?: Segment; text: string };
 type ArrowLabel = { key: string; kind: 'applied' | 'reaction' | 'section'; text: string; number?: number; segment: Segment; candidates: Candidate[]; chosen?: Candidate };
 
-const MODEL_SCALE = 44;
-const MIN_CANVAS_WIDTH = 720;
-const SUBSCRIPTS = ['₀','₁','₂','₃','₄','₅','₆','₇','₈','₉'];
 
-function properIntersection(a: Point,b: Point,c: Point,d: Point): boolean {
-  const cross=(p:Point,q:Point,r:Point)=>(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
-  const a1=cross(a,b,c),a2=cross(a,b,d),b1=cross(c,d,a),b2=cross(c,d,b);
-  return a1*a2 < -1e-8 && b1*b2 < -1e-8;
-}
+const SUBSCRIPTS = ['₀','₁','₂','₃','₄','₅','₆','₇','₈','₉'];
 
 function forceDirection(load: Problem['loads'][number]): string {
   if (load.fx === 0 && load.fy !== 0) return load.fy > 0 ? 'Up' : 'Down';
@@ -42,14 +35,24 @@ function candidateSet(point:Point,text:string,font:string,size:number,offsets:nu
 }
 
 function pickCandidate(candidates:Candidate[],width:number,height:number,segments:Segment[],occupied:Rect[]):Candidate {
-  return candidates.map(candidate=>({candidate,score:candidateScore(candidate,width,height,segments,occupied,4)}))
-    .sort((a,b)=>b.score-a.score)[0].candidate;
+  let best=candidates[0], bestScore=-Infinity;
+  for (const candidate of candidates){
+    const score=candidateScore(candidate,width,height,segments,occupied,6);
+    if(score>=1) return candidate;
+    if(score>bestScore){best=candidate;bestScore=score}
+  }
+  return best;
 }
 
 function directionSymbol(number:number):string { return `F${SUBSCRIPTS[number] ?? number}`; }
 
-export function TrussDiagram({ problem, section, reactions, showReactions=false }:Props) {
+export function TrussDiagram({ problem, section, joint, reactions, showReactions=false }:Props) {
+  const [enlarged,setEnlarged]=useState(false);
   const markerId=useId().replace(/:/g,'');
+  if(joint){
+    section={joint_ids:[joint],pivot_joint:joint,member_ids:problem.members
+      .filter(m=>m.start===joint||m.end===joint).map(m=>m.id)};
+  }
   const sectionJoints=section?new Set(section.joint_ids):undefined;
   const visibleJoints=problem.joints.filter(joint=>!sectionJoints||sectionJoints.has(joint.id));
   if (!visibleJoints.length) return null;
@@ -57,17 +60,22 @@ export function TrussDiagram({ problem, section, reactions, showReactions=false 
   const xs=visibleJoints.map(joint=>joint.x), ys=visibleJoints.map(joint=>joint.y);
   const minX=Math.min(...xs), maxX=Math.max(...xs), minY=Math.min(...ys), maxY=Math.max(...ys);
   const extentX=Math.max(maxX-minX,1e-9), extentY=Math.max(maxY-minY,1e-9);
-  const leftMargin=192, rightMargin=130;
-  const structureWidth=extentX*MODEL_SCALE;
-  const width=Math.max(MIN_CANVAS_WIDTH,leftMargin+structureWidth+rightMargin);
+  const stations=[...new Set(xs)].sort((a,b)=>a-b);
+  const gaps=stations.slice(1).map((x,i)=>x-stations[i]);
+  const pitch=gaps.length ? [...gaps].sort((a,b)=>a-b)[Math.floor(gaps.length/2)] : extentY;
+  // Reserve room for a force shaft plus its identifier between adjacent stations.
+  const modelScale=Math.max(26, Math.min(60, 128/pitch));
+  const leftMargin=section?76:144, rightMargin=80;
+  const structureWidth=extentX*modelScale;
+  const width=Math.ceil(leftMargin+structureWidth+rightMargin);
   const plotLeft=leftMargin+(width-leftMargin-rightMargin-structureWidth)/2;
   const plotTop=82;
-  const plotBottom=plotTop+extentY*MODEL_SCALE;
+  const plotBottom=plotTop+extentY*modelScale;
   const verticalPlan=section?{levels:[] as number[],segments:[] as Segment[],labels:[] as DimensionLabel[]}
-    :buildVerticalDimensionPlan(visibleJoints,plotLeft,plotBottom,MODEL_SCALE);
+    :buildVerticalDimensionPlan(visibleJoints,plotLeft,plotBottom,modelScale);
   const dimensionY=plotBottom+82;
   const height=dimensionY+67;
-  const point=(joint:{x:number;y:number}):Point=>({x:plotLeft+(joint.x-minX)*MODEL_SCALE,y:plotBottom-(joint.y-minY)*MODEL_SCALE});
+  const point=(joint:{x:number;y:number}):Point=>({x:plotLeft+(joint.x-minX)*modelScale,y:plotBottom-(joint.y-minY)*modelScale});
   const points:Record<string,Point>=Object.fromEntries(problem.joints.map(joint=>[joint.id,point(joint)]));
   const lowerRow=visibleJoints.filter(joint=>Math.abs(joint.y-minY)<1e-8).sort((a,b)=>a.x-b.x);
   const visibleMembers=problem.members.filter(member=>!sectionJoints||(sectionJoints.has(member.start)&&sectionJoints.has(member.end)));
@@ -98,16 +106,20 @@ export function TrussDiagram({ problem, section, reactions, showReactions=false 
     .filter(({load})=>(!sectionJoints||sectionJoints.has(load.joint))&&Math.hypot(load.fx,load.fy)>0);
   const forces:Force[]=allLoads.map(({load,number})=>{
     const p=points[load.joint],magnitude=Math.hypot(load.fx,load.fy),ux=load.fx/magnitude,uy=-load.fy/magnitude;
-    const inwardStart={x:p.x-ux*54,y:p.y-uy*54}, inwardEnd={x:p.x-ux*9,y:p.y-uy*9};
-    const obstructed=Array.from({length:18},(_,i)=>(i+1)/20).some(t=>{
-      const sample={x:inwardStart.x+(inwardEnd.x-inwardStart.x)*t,y:inwardStart.y+(inwardEnd.y-inwardStart.y)*t};
-      if (Math.hypot(sample.x-p.x,sample.y-p.y)<16) return false;
-      return [...memberSegments,...supportSegments,...dimensionSegments].some(segment=>properIntersection(inwardStart,inwardEnd,segment.a,segment.b)
-        || segmentRectGap(segment,{left:sample.x-1,right:sample.x+1,top:sample.y-1,bottom:sample.y+1})<4);
-    });
-    const start=obstructed?{x:p.x+ux*9,y:p.y+uy*9}:inwardStart;
-    const end=obstructed?{x:p.x+ux*54,y:p.y+uy*54}:inwardEnd;
-    return {load,number,start,end,text:directionSymbol(number)};
+    const obstacles=[...memberSegments,...supportSegments,...dimensionSegments];
+    const at=(along:number,offset:number)=>({x:p.x+ux*along-uy*offset,y:p.y+uy*along+ux*offset});
+    for(const offset of [0,22,-22,36,-36]){
+      for(const inward of [true,false]){
+        const start=at(inward?-54:9,offset),end=at(inward?-9:54,offset);
+        const near=at(inward?-17:17,offset),far=inward?start:end;
+        const bounds={left:Math.min(near.x,far.x),right:Math.max(near.x,far.x),
+                      top:Math.min(near.y,far.y),bottom:Math.max(near.y,far.y)};
+        if(obstacles.some(s=>segmentRectGap(s,bounds)<7))continue;
+        return {load,number,start,end,text:directionSymbol(number),
+                leader:offset?{a:p,b:inward?end:start}:undefined};
+      }
+    }
+    return {load,number,start:at(-54,0),end:at(-9,0),text:directionSymbol(number)};
   });
   const reactionArrows=reactions&&(section||showReactions)?supports.flatMap(support=>{
     const p=points[support.joint];
@@ -131,17 +143,25 @@ export function TrussDiagram({ problem, section, reactions, showReactions=false 
   })??[];
   const forceSegments:Segment[]=forces.map(force=>({a:force.start,b:force.end}));
   const otherArrowSegments:Segment[]=[...reactionArrows,...cutArrows].map(arrow=>({a:arrow.start,b:arrow.end}));
-  const baseSegments=[...memberSegments,...supportSegments,...dimensionSegments,...forceSegments,...otherArrowSegments];
-  const dimensionRects=dimensionLabels.map(label=>label.rect);
+  const baseSegments=[...memberSegments,...supportSegments,...dimensionSegments,...forces.flatMap(f=>f.leader?[f.leader]:[]),...forceSegments,...otherArrowSegments];
+  const dimensionRects=[...dimensionLabels.map(label=>label.rect), ...visibleJoints.map(j=>{
+    const p=points[j.id];return {left:p.x-7,right:p.x+7,top:p.y-7,bottom:p.y+7};
+  })];
 
   // Place joint names first: students need these to identify the structure and its members.
   const jointPlacements:Record<string,Candidate>={};
-  const momentCandidate=section?pickCandidate(candidateSet(points[section.pivot_joint],`M_${section.pivot_joint} = 0`,
+  const momentCandidate=section&&!joint?pickCandidate(candidateSet(points[section.pivot_joint],`M_${section.pivot_joint} = 0`,
     DIAGRAM_TYPE.force.font,DIAGRAM_TYPE.force.size,[23,31]),width,height,baseSegments,dimensionRects):null;
   const occupiedJointRects:Rect[]=momentCandidate?[momentCandidate.rect]:[];
   for (const joint of visibleJoints) {
     const p=points[joint.id];
-    const candidates=candidateSet(p,joint.id,DIAGRAM_TYPE.joint.font,DIAGRAM_TYPE.joint.size,[9,13,17]);
+    const {font,size}=DIAGRAM_TYPE.joint;
+    const preferred=joint.y===minY ? Math.PI/2 : -Math.PI/2;
+    const candidates=[16,20,24,30].flatMap(radius=>Array.from({length:16},(_,i)=>{
+      const angle=preferred+Math.PI/8*Math.ceil(i/2)*(i%2?1:-1);
+      return textCandidate(p,joint.id,font,size,radius*Math.cos(angle),
+                           radius*Math.sin(angle)+size*.35,'middle');
+    }));
     const chosen=pickCandidate(candidates,width,height,baseSegments,[...dimensionRects,...occupiedJointRects]);
     jointPlacements[joint.id]=chosen;
     occupiedJointRects.push(chosen.rect);
@@ -165,7 +185,7 @@ export function TrussDiagram({ problem, section, reactions, showReactions=false 
       return {...candidate,rect:{left:candidate.anchor.x-widthText/2-3,right:candidate.anchor.x+widthText/2+3,
         top,bottom:top+size*1.4}};
     });
-    const geometryAndArrows=[...memberSegments,...supportSegments,...dimensionSegments,...forceSegments,...otherArrowSegments];
+    const geometryAndArrows=[...memberSegments,...supportSegments,...dimensionSegments,...forces.flatMap(f=>f.leader?[f.leader]:[]),...forceSegments,...otherArrowSegments];
     const chosen=pickCandidate(label.candidates,width,height,geometryAndArrows,
       [...dimensionRects,...occupiedJointRects,...occupiedArrowLabelRects]);
     label.chosen=chosen;
@@ -186,10 +206,11 @@ export function TrussDiagram({ problem, section, reactions, showReactions=false 
           </div>)}
         </div>
       </section>}
-      <div className="diagram-scroll">
+      <button type="button" className="hint-button" aria-pressed={enlarged} onClick={()=>setEnlarged(!enlarged)}>{enlarged ? "Fit diagram" : "Enlarge diagram"}</button>
+      <div className={enlarged?"diagram-scroll":"diagram-scroll diagram-fit"}>
         <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img"
-          aria-label={section?'Free-body diagram of the isolated truss section':showReactions?'Truss free-body diagram with support reactions and applied loads':'Truss diagram with labeled joints, applied force identifiers, supports and dimensions'}
-          className="diagram-svg">
+          aria-label={joint?`Free-body diagram of joint ${joint}, assuming tension in its members`:section?'Free-body diagram of the isolated truss section':showReactions?'Truss free-body diagram with support reactions and applied loads':'Truss diagram with labeled joints, applied force identifiers, supports and dimensions'}
+          className="diagram-svg" style={joint?{maxWidth:width}:undefined}>
           <defs>
             <marker id={`${markerId}-load`} viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto">
               <path d="M0 0L12 6L0 12z" fill="#111"/>
@@ -226,6 +247,8 @@ export function TrussDiagram({ problem, section, reactions, showReactions=false 
             </g>;
           })}
 
+          {forces.map(f=>f.leader&&<line key={f.number} className="extension" strokeDasharray="2 2"
+            x1={f.leader.a.x} y1={f.leader.a.y} x2={f.leader.b.x} y2={f.leader.b.y}/>)}
           {forces.map(force=><line key={`arrow-${force.number}`} className="load" x1={force.start.x} y1={force.start.y} x2={force.end.x} y2={force.end.y} markerEnd={`url(#${markerId}-load)`}/>)}
           {reactionArrows.map(arrow=><line key={arrow.key} className="reaction" x1={arrow.start.x} y1={arrow.start.y} x2={arrow.end.x} y2={arrow.end.y} markerEnd={`url(#${markerId}-load)`}/>)}
           {cutArrows.map(arrow=><line key={arrow.key} className="cut-force" x1={arrow.start.x} y1={arrow.start.y} x2={arrow.end.x} y2={arrow.end.y} markerEnd={`url(#${markerId}-load)`}/>)}
@@ -269,13 +292,19 @@ export function TrussDiagram({ problem, section, reactions, showReactions=false 
             {dimensionLabels.map((label,index)=><text key={`dimension-label-${index}`} className="dimension-label" style={{font:DIAGRAM_TYPE.dimension.font}}
               textAnchor={label.anchor} x={label.x} y={label.y}>{label.text}</text>)}
           </>}
-          {section&&<>
+          {section&&!joint&&<>
             <path className="moment-arrow" d={`M${points[section.pivot_joint].x+21} ${points[section.pivot_joint].y-5}A22 22 0 1 1 ${points[section.pivot_joint].x-5} ${points[section.pivot_joint].y-21}`} markerEnd={`url(#${markerId}-load)`}/>
             {momentCandidate&&<text className="force-reference-label" style={{font:DIAGRAM_TYPE.force.font}}
               textAnchor={momentCandidate.textAnchor} x={momentCandidate.anchor.x} y={momentCandidate.anchor.y}>M_{section.pivot_joint} = 0</text>}
           </>}
         </svg>
       </div>
+      {!section && <details className="coordinates">
+        <summary>Joint coordinates (m)</summary>
+        <table><thead><tr><th>Joint</th><th>x</th><th>y</th></tr></thead>
+          <tbody>{visibleJoints.map(j=><tr key={j.id}><th>{j.id}</th><td>{j.x}</td><td>{j.y}</td></tr>)}</tbody>
+        </table>
+      </details>}
     </div>
   );
 }

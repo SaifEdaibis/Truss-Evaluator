@@ -28,16 +28,30 @@ export function rectGap(a: Rect, b: Rect): number {
   return Math.hypot(Math.max(a.left-b.right, b.left-a.right, 0), Math.max(a.top-b.bottom, b.top-a.bottom, 0));
 }
 
-/** Dense line sampling gives stable text-to-member clearance for horizontal, vertical and inclined bars. */
-export function segmentRectGap(segment: Segment, rect: Rect): number {
-  let best = Infinity;
-  const length = Math.hypot(segment.b.x-segment.a.x, segment.b.y-segment.a.y);
-  const samples = Math.max(16, Math.ceil(length/5));
-  for (let index = 0; index <= samples; index += 1) {
-    const t = index/samples;
-    const x = segment.a.x+(segment.b.x-segment.a.x)*t;
-    const y = segment.a.y+(segment.b.y-segment.a.y)*t;
-    best = Math.min(best, Math.hypot(Math.max(rect.left-x,0,x-rect.right), Math.max(rect.top-y,0,y-rect.bottom)));
+/** Distance to a closed rectangle. Clip against its slabs to detect intersection,
+ * then test the two endpoints and four corners for the nearest boundary pair. */
+export function segmentRectGap({a,b}:Segment, rect:Rect):number {
+  const dx=b.x-a.x, dy=b.y-a.y;
+  const endpointGap=(p:Point)=>Math.hypot(Math.max(rect.left-p.x,0,p.x-rect.right),
+                                          Math.max(rect.top-p.y,0,p.y-rect.bottom));
+  let best=Math.min(endpointGap(a),endpointGap(b));
+  if (!best) return 0;
+  const lengthSquared=dx*dx+dy*dy;
+  if (!lengthSquared) return best;
+  let enter=0, exit=1;
+  for(const [origin,delta,lower,upper] of [[a.x,dx,rect.left,rect.right],[a.y,dy,rect.top,rect.bottom]]){
+    if(delta===0){
+      if(origin<lower || origin>upper) exit=-1;
+    }else{
+      const t1=(lower-origin)/delta, t2=(upper-origin)/delta;
+      enter=Math.max(enter,Math.min(t1,t2));
+      exit=Math.min(exit,Math.max(t1,t2));
+    }
+  }
+  if(enter<=exit) return 0;
+  for(const x of [rect.left,rect.right]) for(const y of [rect.top,rect.bottom]){
+    const t=Math.max(0,Math.min(1,((x-a.x)*dx+(y-a.y)*dy)/lengthSquared));
+    best=Math.min(best,Math.hypot(x-a.x-t*dx,y-a.y-t*dy));
   }
   return best;
 }

@@ -1,58 +1,15 @@
 """Planar truss generation, validation, and equilibrium solver."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
 from math import hypot, isfinite
 from typing import Any
 
 import numpy as np
 
 
-@dataclass(frozen=True)
-class Joint:
-    id: str
-    x: float
-    y: float
-
-
-@dataclass(frozen=True)
-class Member:
-    id: str
-    start: str
-    end: str
-
-
-@dataclass(frozen=True)
-class Support:
-    joint: str
-    kind: str  # pin or roller; roller constrains vertical motion
-
-
-@dataclass(frozen=True)
-class Load:
-    joint: str
-    fx: float = 0.0
-    fy: float = 0.0
-
-
-@dataclass(frozen=True)
-class Truss:
-    joints: tuple[Joint, ...]
-    members: tuple[Member, ...]
-    supports: tuple[Support, ...]
-    loads: tuple[Load, ...]
-    name: str = "Triangular truss"
-    non_joint_crossings: tuple[tuple[str, str], ...] = ()
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"name": self.name, "joints": [asdict(x) for x in self.joints],
-                "members": [asdict(x) for x in self.members],
-                "supports": [asdict(x) for x in self.supports], "loads": [asdict(x) for x in self.loads],
-                "non_joint_crossings": [list(pair) for pair in self.non_joint_crossings]}
-
-
-class InvalidTruss(ValueError):
-    pass
+from .model import InvalidTruss, Joint, Load, Member, Support, Truss
+from .equilibrium import _assemble
+from .worked import _section_solution_steps, _solution_steps
 
 
 def _is_finite_number(value: Any) -> bool:
@@ -82,42 +39,7 @@ def _segments_cross(a: Joint, b: Joint, c: Joint, d: Joint, length_tolerance: fl
             or (abs(o4) <= cross_tolerance and on_segment(c, d, b)))
 
 
-def _assemble(truss: Truss) -> tuple[np.ndarray, np.ndarray, list[str]]:
-    joints = {j.id: j for j in truss.joints}
-    unknowns = [m.id for m in truss.members]
-    for s in truss.supports:
-        unknowns.extend([f"R{s.joint}x", f"R{s.joint}y"] if s.kind == "pin" else [f"R{s.joint}y"])
-    row = {j.id: 2 * i for i, j in enumerate(truss.joints)}
-    A = np.zeros((2 * len(truss.joints), len(unknowns)), dtype=float)
-    b = np.zeros(2 * len(truss.joints), dtype=float)
-    idx = {name: i for i, name in enumerate(unknowns)}
-    for m in truss.members:
-        if m.start not in joints or m.end not in joints:
-            raise InvalidTruss(f"Member {m.id} references an unknown joint")
-        a, z = joints[m.start], joints[m.end]
-        length = hypot(z.x - a.x, z.y - a.y)
-        if length < 1e-9:
-            raise InvalidTruss(f"Member {m.id} has zero length")
-        cx, cy = (z.x - a.x) / length, (z.y - a.y) / length
-        A[row[m.start], idx[m.id]] += cx
-        A[row[m.start] + 1, idx[m.id]] += cy
-        A[row[m.end], idx[m.id]] -= cx
-        A[row[m.end] + 1, idx[m.id]] -= cy
-    for s in truss.supports:
-        if s.joint not in joints or s.kind not in ("pin", "roller"):
-            raise InvalidTruss("Support must be a pin or vertical roller at an existing joint")
-        if s.kind == "pin":
-            A[row[s.joint], idx[f"R{s.joint}x"]] = 1
-        A[row[s.joint] + 1, idx[f"R{s.joint}y"]] = 1
-    for load in truss.loads:
-        if load.joint not in joints:
-            raise InvalidTruss("Load references an unknown joint")
-        b[row[load.joint]] -= load.fx
-        b[row[load.joint] + 1] -= load.fy
-    return A, b, unknowns
-
-
-def validate_truss(truss: Truss) -> None:
+def _validated_system(truss: Truss) -> tuple[np.ndarray, np.ndarray, list[str]]:
     if not truss.joints or not truss.members:
         raise InvalidTruss("A truss must contain at least one joint and one member")
     j, m, r = len(truss.joints), len(truss.members), sum(2 if s.kind == "pin" else 1 for s in truss.supports)
@@ -149,9 +71,14 @@ def validate_truss(truss: Truss) -> None:
         raise InvalidTruss("Duplicate members connect the same pair of joints")
     if any(not _is_finite_number(load.fx) or not _is_finite_number(load.fy) for load in truss.loads):
         raise InvalidTruss("Applied loads must be finite numbers")
+    if sorted(s.kind for s in truss.supports) != ["pin", "roller"]:
+        raise InvalidTruss("Expected one pin and one vertical roller")
+    if any((load.fx == 0) == (load.fy == 0) for load in truss.loads):
+        raise InvalidTruss("Applied loads must be nonzero and axis aligned")
     if m + r != 2 * j:
         raise InvalidTruss(f"Truss is not statically determinate: m+r={m+r}, 2j={2*j}")
-    A, _, _ = _assemble(truss)
+    system = _assemble(truss)
+    A = system[0]
     coordinate_scale = max(1.0, max(joint.x for joint in truss.joints)-min(joint.x for joint in truss.joints),
                            max(joint.y for joint in truss.joints)-min(joint.y for joint in truss.joints))
     coordinate_tolerance = 1e-10 * coordinate_scale
@@ -167,6 +94,20 @@ def validate_truss(truss: Truss) -> None:
         raise InvalidTruss("A non-joint crossing must identify two distinct existing members")
     if len(declared_crossings) != len(truss.non_joint_crossings):
         raise InvalidTruss("Non-joint crossings must be unique")
+    # A crossing exemption permits only a proper interior crossing. A bar
+    # passing through another joint (including overlapping adjacent bars)
+    # would make the pin connectivity in the drawing ambiguous.
+    for member in truss.members:
+        start, end = joint_map[member.start], joint_map[member.end]
+        dx, dy = end.x - start.x, end.y - start.y
+        length = hypot(dx, dy)
+        for point in truss.joints:
+            if point.id in (start.id, end.id):
+                continue
+            px, py = point.x-start.x, point.y-start.y
+            if (0 < dx*px + dy*py < length*length
+                    and abs(dx*py - dy*px) <= coordinate_tolerance * length):
+                raise InvalidTruss("Member passes through an unconnected joint")
     actual_crossings: set[frozenset[str]] = set()
     for i, first in enumerate(truss.members):
         for second in truss.members[i+1:]:
@@ -191,15 +132,20 @@ def validate_truss(truss: Truss) -> None:
     rank_tolerance = np.finfo(float).eps * max(A.shape) * singular_values[0]
     if singular_values[-1] <= rank_tolerance:
         raise InvalidTruss("Truss is unstable or its equilibrium equations are singular")
-    if singular_values[0] / singular_values[-1] > 1e10:
+    if singular_values[0] / singular_values[-1] > 1e8:
         raise InvalidTruss("Truss geometry is too ill-conditioned for a reliable solution")
+
+    return system
+
+
+def validate_truss(truss: Truss) -> None:
+    _validated_system(truss)
 
 
 def solve_truss(truss: Truss, method: str = "joints") -> dict[str, Any]:
     if method not in ("joints", "sections"):
         raise ValueError("method must be joints or sections")
-    validate_truss(truss)
-    A, b, unknowns = _assemble(truss)
+    A, b, unknowns = _validated_system(truss)
     try:
         x = np.linalg.solve(A, b)
     except np.linalg.LinAlgError as exc:
@@ -237,7 +183,7 @@ def solve_truss(truss: Truss, method: str = "joints") -> dict[str, Any]:
         raise InvalidTruss("Solution failed whole-truss equilibrium check")
     force_classification_scale = max((abs(value) for value in forces.values()), default=0.0)
     zero_force_tolerance = max(1e-12, force_classification_scale * 1e-9)
-    steps = _solution_steps(truss, forces, reactions)
+    steps = _solution_steps(truss, forces, reactions, reactions_only=method == "sections")
     if method == "sections":
         steps = _section_solution_steps(truss, forces, reactions, steps[0])
     return {"member_forces": forces, "reactions": reactions,
@@ -245,186 +191,5 @@ def solve_truss(truss: Truss, method: str = "joints") -> dict[str, Any]:
             "steps": steps, "method": method,
             "checks": {"max_joint_residual": float(np.max(np.abs(residual))),
                                         "global_fx": fx, "global_fy": fy, "global_moment": moment}}
-
-
-def _section_solution_steps(t: Truss, forces: dict[str, float], reactions: dict[str, float],
-                            reaction_step: dict[str, Any]) -> list[dict[str, Any]]:
-    """Find and solve a three-member section using equilibrium of one side."""
-    joints = list(t.joints)
-    index = {joint.id: i for i, joint in enumerate(joints)}
-    coords = {joint.id: joint for joint in joints}
-    reaction_map: dict[str, tuple[str, str]] = {}
-    for support in t.supports:
-        if support.kind == "pin":
-            reaction_map[f"R{support.joint}x"] = (support.joint, "x")
-        reaction_map[f"R{support.joint}y"] = (support.joint, "y")
-    nodal_external = {joint.id: [0.0, 0.0] for joint in joints}
-    for load in t.loads:
-        nodal_external[load.joint][0] += load.fx
-        nodal_external[load.joint][1] += load.fy
-    for key, value in reactions.items():
-        joint_id, axis = reaction_map[key]
-        nodal_external[joint_id][0 if axis == "x" else 1] += value
-
-    candidates = []
-    for mask in range(1, (1 << len(joints)) - 1):
-        side = {joint.id for i, joint in enumerate(joints) if mask & (1 << i)}
-        if len(side) < 2 or len(side) > len(joints) // 2:
-            continue
-        cut = [member for member in t.members
-               if (member.start in side) != (member.end in side)]
-        if len(cut) != 3:
-            continue
-        pivot = coords[next(joint.id for joint in joints if joint.id in side)]
-        matrix = np.zeros((3, 3))
-        resultant = np.zeros(3)
-        for joint_id in side:
-            point = coords[joint_id]
-            fx, fy = nodal_external[joint_id]
-            resultant[0] += fx
-            resultant[1] += fy
-            resultant[2] += (point.x-pivot.x)*fy - (point.y-pivot.y)*fx
-        cut_terms = []
-        for col, member in enumerate(cut):
-            start, end = coords[member.start], coords[member.end]
-            length = hypot(end.x-start.x, end.y-start.y)
-            included_endpoint = start if member.start in side else end
-            direction = 1.0 if included_endpoint.id == member.start else -1.0
-            cx, cy = direction*(end.x-start.x)/length, direction*(end.y-start.y)/length
-            moment_coefficient = (included_endpoint.x-pivot.x)*cy - (included_endpoint.y-pivot.y)*cx
-            matrix[:, col] = (cx, cy, moment_coefficient)
-            cut_terms.append({"member": member.id, "fx_coefficient": cx, "fy_coefficient": cy,
-                              "moment_coefficient": moment_coefficient, "force": forces[member.id]})
-        singular = np.linalg.svd(matrix, compute_uv=False)
-        if singular[-1] <= np.finfo(float).eps * 100 * singular[0]:
-            continue
-        calculated = np.linalg.solve(matrix, -resultant)
-        if not np.allclose(calculated, [forces[member.id] for member in cut], rtol=1e-7, atol=1e-8):
-            continue
-        score = (len(side), -sum(abs(forces[member.id]) for member in cut))
-        candidates.append((score, side, cut_terms, -resultant, pivot.id))
-    if not candidates:
-        raise InvalidTruss("Could not find a stable three-member section for this truss")
-    _, side, terms, rhs, pivot_id = min(candidates, key=lambda item: item[0])
-    equations = []
-    for row, axis in enumerate(("x", "y", "moment")):
-        equations.append({"axis": axis,
-                          "terms": [{"unknown": term["member"], "coefficient": float((term["fx_coefficient"], term["fy_coefficient"], term["moment_coefficient"])[row])}
-                                    for term in terms],
-                          "rhs": float(rhs[row])})
-    section = {"joint_ids": sorted(side, key=index.get), "member_ids": [term["member"] for term in terms],
-               "pivot_joint": pivot_id}
-    return [reaction_step,
-            {"title": "Method of sections", "detail": "Isolate the shaded side. Include its applied loads and support reactions, then apply force balance in x and y and moment balance about the marked joint.",
-             "equations": equations, "members": terms, "section": section},
-            {"title": "Check", "detail": "Section forces match the complete joint-equilibrium solution; every joint and the whole truss balance within tolerance."}]
-
-
-def _solution_steps(t: Truss, forces: dict[str, float], reactions: dict[str, float]) -> list[dict[str, Any]]:
-    """Build a reproducible joint-by-joint derivation where the topology allows it.
-
-    Joint forces are calculated from the equations exposed in each step. The
-    simultaneous solver is used only as an explicitly labelled fallback for a
-    coupled remainder, never to pretend that an unsolvable joint was solved.
-    """
-    coords = {joint.id: joint for joint in t.joints}
-    external = {joint.id: [0.0, 0.0] for joint in t.joints}
-    for load in t.loads:
-        external[load.joint][0] += load.fx
-        external[load.joint][1] += load.fy
-    for key, value in reactions.items():
-        joint_id, axis = key[1:-1], key[-1]
-        external[joint_id][0 if axis == "x" else 1] += value
-
-    reaction_ids = list(reactions)
-    if len(reaction_ids) != 3:
-        raise InvalidTruss("A determinate planar truss must have exactly three reaction components")
-    pivot = coords[t.supports[0].joint]
-    rhs = [-sum(load.fx for load in t.loads), -sum(load.fy for load in t.loads), 0.0]
-    for load in t.loads:
-        point = coords[load.joint]
-        rhs[2] -= (point.x-pivot.x)*load.fy - (point.y-pivot.y)*load.fx
-    matrix = np.zeros((3, 3))
-    for col, key in enumerate(reaction_ids):
-        point = coords[key[1:-1]]
-        if key[-1] == "x":
-            matrix[0, col] = 1.0
-            matrix[2, col] = -(point.y-pivot.y)
-        else:
-            matrix[1, col] = 1.0
-            matrix[2, col] = point.x-pivot.x
-    reaction_equations = [{"axis": axis,
-                           "terms": [{"unknown": key, "coefficient": float(matrix[row, col])}
-                                     for col, key in enumerate(reaction_ids)],
-                           "rhs": rhs[row]}
-                          for row, axis in enumerate(("x", "y", "moment"))]
-    steps: list[dict[str, Any]] = [{
-        "title": "Support reactions",
-        "detail": f"Apply whole-truss equilibrium. Take moments about support {t.supports[0].joint}, then solve the three reaction equations.",
-        "equations": reaction_equations, "values": reactions, "show_reactions": True}]
-
-    solved: set[str] = set()
-    remaining = set(forces)
-    force_tolerance = max(1e-8, max((abs(value) for value in forces.values()), default=0.0) * 1e-8)
-    while remaining:
-        progress = False
-        for joint in t.joints:
-            incident = [member for member in t.members if joint.id in (member.start, member.end)]
-            unknowns = [member for member in incident if member.id in remaining]
-            if not 1 <= len(unknowns) <= 2:
-                continue
-            known = external[joint.id].copy()
-            for member in incident:
-                if member.id not in solved:
-                    continue
-                start, end = coords[member.start], coords[member.end]
-                length = hypot(end.x-start.x, end.y-start.y)
-                direction = 1.0 if joint.id == member.start else -1.0
-                known[0] += direction*(end.x-start.x)/length*forces[member.id]
-                known[1] += direction*(end.y-start.y)/length*forces[member.id]
-            components = []
-            coefficients = []
-            for member in unknowns:
-                start, end = coords[member.start], coords[member.end]
-                length = hypot(end.x-start.x, end.y-start.y)
-                direction = 1.0 if joint.id == member.start else -1.0
-                cx, cy = direction*(end.x-start.x)/length, direction*(end.y-start.y)/length
-                coefficients.append((cx, cy))
-                components.append({"member": member.id, "fx_coefficient": cx,
-                                   "fy_coefficient": cy, "force": forces[member.id]})
-            matrix = np.asarray(coefficients, dtype=float).T
-            if np.linalg.matrix_rank(matrix) != len(unknowns):
-                continue
-            calculated, *_ = np.linalg.lstsq(matrix, -np.asarray(known), rcond=None)
-            if np.linalg.norm(matrix @ calculated + known, ord=np.inf) > force_tolerance:
-                continue
-            # Refuse to show a sequential derivation if its arithmetic does not
-            # reproduce the independent full-system result.
-            if any(abs(value-forces[member.id]) > force_tolerance
-                   for member, value in zip(unknowns, calculated)):
-                continue
-            equations = [
-                {"axis": axis,
-                 "terms": [{"unknown": member.id, "coefficient": components[index][f"f{axis}_coefficient"]}
-                           for index, member in enumerate(unknowns)],
-                 "rhs": -known[row]}
-                for row, (axis, _) in enumerate((("x", 0), ("y", 1)))
-            ]
-            values = {member.id: float(value) for member, value in zip(unknowns, calculated)}
-            steps.append({"title": f"Joint {joint.id}",
-                          "detail": "Use the applied loads, reactions, and member forces found in earlier steps. Assume unknown member forces act in tension; a negative answer indicates compression.",
-                          "equations": equations, "members": components, "values": values})
-            solved.update(member.id for member in unknowns)
-            remaining.difference_update(member.id for member in unknowns)
-            progress = True
-            break
-        if not progress:
-            break
-    if len(solved) != len(t.members):
-        steps.append({"title": "Coupled remaining members",
-                      "detail": "The remaining joints cannot be solved one at a time from two-force equilibrium. Solve the remaining simultaneous joint-equilibrium equations as a linear system; the values below are checked against the complete truss solution.",
-                      "values": {member_id: forces[member_id] for member_id in sorted(remaining)}})
-    steps.append({"title": "Check", "detail": "The computed forces satisfy equilibrium at every joint and for the complete truss."})
-    return steps
 
 

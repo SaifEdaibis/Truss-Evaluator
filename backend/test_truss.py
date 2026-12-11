@@ -233,3 +233,26 @@ def test_rejects_members_crossing_without_a_joint():
     )
     with pytest.raises(InvalidTruss, match="cross without a joint"):
         validate_truss(crossing)
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_independent_displacement_solution(family):
+    from backend.audit import verify
+    for method in ("joints", "sections"):
+        truss = generate_truss(24, "hard", family, method=method)
+        verify(truss, solve_truss(truss, method))
+
+
+@pytest.mark.parametrize("components", [(0, 0), (-3, 4)])
+def test_solver_requires_nonzero_axis_loads(components):
+    truss = generate_truss(7)
+    with pytest.raises(InvalidTruss, match="axis aligned"):
+        validate_truss(replace(truss, loads=(Load(truss.joints[0].id, *components),)))
+
+
+def test_rejects_near_mechanism_with_separate_supports():
+    triangle = Truss((Joint("A", 0, 0), Joint("B", 4, 0), Joint("C", 2, 5e-10)),
+                     (Member("AB", "A", "B"), Member("BC", "B", "C"), Member("AC", "A", "C")),
+                     (Support("A", "pin"), Support("B", "roller")), (Load("C", 0, -1),))
+    with pytest.raises(InvalidTruss, match="ill-conditioned"):
+        validate_truss(triangle)

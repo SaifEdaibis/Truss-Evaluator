@@ -41,11 +41,14 @@ export function buildVerticalDimensionPlan(
     const yLower=screenY(lower),yUpper=screenY(upper);
     segments.push({a:{x:dimensionX,y:yLower},b:{x:dimensionX,y:yUpper}});
     const text=formatLength(upper-lower);
-    // Alternate the two text tracks. This keeps adjacent short chain labels
+    // Use a second text track only for crowded intervals. This keeps labels
     // legible without adding another dimension line or reducing font size.
-    const x=dimensionX-10-(index%2)*68;
+    const x=dimensionX-9;
     const y=(yLower+yUpper)/2+DIAGRAM_TYPE.dimension.size*.35;
-    labels.push({text,x,y,anchor:'end',rect:labelRect(x,y,text)});
+    const box=labelRect(x,y,text);
+    const crowded=labels.some(label=>label.rect.left < box.right && label.rect.bottom+2 > box.top && box.bottom+2 > label.rect.top);
+    const textX=crowded ? x-(box.right-box.left)-9 : x;
+    labels.push({text,x:textX,y,anchor:'end',rect:labelRect(textX,y,text)});
   }
   return {levels,segments,labels};
 }

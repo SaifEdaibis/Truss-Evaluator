@@ -8,7 +8,7 @@ In one terminal, create a virtual environment, install the API dependencies, and
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python -m pip install -r backend/requirements.txt
+.\.venv\Scripts\python -m pip install -r backend/requirements-dev.txt
 .\.venv\Scripts\python -m uvicorn backend.main:app --reload --port 8000
 ```
 
@@ -35,10 +35,24 @@ Run the engineering tests from the repository root with the same virtual environ
 
 On macOS or Linux: `.venv/bin/python -m pytest`.
 
-## Current problem families
+## Practice and replay
 
-The generator creates seeded Warren, Pratt, and Howe trusses. Difficulty changes panel count, joint count, applied load count, and load magnitude. Panel lengths and heights vary, loads can be oblique or horizontal, and the pin can be at either end of the lower chord. Zero-force practice uses an additional triangular end panel with an aligned applied load, giving a member whose zero force follows directly from joint equilibrium.
+Choose reactions, joints, sections, zero-force identification, or mixed practice. Mixed problems require reactions, a zero-force justification and a verified three-member cut. The browser address and the Problem link contain an identifier such as `v1.42.hard.diamond.mixed`. Copy that link to reopen the same problem. A new problem selects a 32-bit seed. Parameters, template choices, and load placement then use seeded randomness. Repeated identifiers deliberately refer to the same exercise. Worked solutions are fetched on request.
 
-The solver assembles all joint equilibrium equations with tension-positive member forces and support reactions as unknowns. It checks determinacy, full matrix rank, conditioning, finite inputs, residual force at every joint, and global force and moment equilibrium. The method of sections searches for a stable cut through three members and verifies the section result against the full truss solution. Solutions include reaction equations, joint or section equations, free-body views, and tension/compression/zero labels.
+Version 1 is the first versioned generator. The identifier covers the version, seed, difficulty, family, and task. Changes to generation order, difficulty filtering or cut selection require a new version and retention of the v1 implementation for existing links. A fixed replay fixture detects changes to one v1 example. Historical unversioned seeds have no cross-release guarantee. Last-place numerical differences can occur between linear algebra libraries.
 
-The problem endpoint does not send the solution. The UI requests it only when the student reveals the answer. Truss diagrams and section free-body diagrams use responsive SVG. Set `VITE_API_URL` in `frontend/.env.local` and `TRUSS_ALLOWED_ORIGINS` for deployment-specific origins.
+## Engineering model
+
+Warren, Pratt, Howe, gable, polygonal, crossing, diamond and K-braced families use straight two-force members, frictionless joints, and one pin and one vertically constrained roller. Coordinates are metres, forces are kN and moments are kN m. Positive x is right, positive y is up, positive moment is counterclockwise, and positive axial force is tension. Applied loads are nonzero horizontal or vertical point loads. The support model permits signed reactions and assumes bilateral constraints. It does not model uplift, material failure, bending or buckling.
+
+Geometry is available as panel lengths, chained heights and an expandable joint coordinate table. Gable faces use equal rises along each straight face. The diamond joint is at the panel center. Crossing bars have no joint at the gap. The fitted drawing can be enlarged for reading small labels. Dashed leaders associate offset load arrows with their joints. Use the joint coordinates for moment arms.
+
+Difficulty uses a load-and-geometry score. Each applied load contributes one point. Mixed load axes, a horizontal force above the datum, and multi-level or crossing geometry each add one point. The accepted ranges are 1-5 for easy, 3-7 for medium and 5-9 for hard, together with level-specific panel and load ranges. The bands overlap so students can practice any supported family. These are engineering heuristics, pending calibration against student work.
+
+## Verification
+
+Run `python -m backend.audit` with the project environment to compare 5,040 deterministic examples against a displacement-method reference and substitute its answers into the worked equations. The engineering report documents the tolerance policy, rejection counts and timings.
+
+From `frontend`, run `npm run build` and `node tests/browser.mjs` for the production build and local browser regression suite. Use Node 22.12 or newer. The browser suite starts temporary local API and web servers and uses installed Microsoft Edge by default. For Chromium, run `npx playwright-core install chromium` and set `TEST_BROWSER=chromium`. Set `TEST_PYTHON` to an absolute Python executable if the backend environment is outside the default repository virtual environment. Screenshots are written to the ignored `frontend/.artifacts` directory.
+
+See [the engineering and QA report](AUDIT.md) for scope and measured results.
