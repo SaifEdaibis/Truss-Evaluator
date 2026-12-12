@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field, FiniteFloat, model_validator
 
 
 Difficulty = Literal["easy", "medium", "hard"]
-Family = Literal["warren", "pratt", "howe", "gable", "polygonal", "crossing", "diamond", "k_braced"]
+Family = Literal["warren", "pratt", "howe", "gable", "polygonal", "crossing", "diamond", "k_braced", "cantilever", "overhang", "inverted", "bowstring", "hybrid", "irregular"]
 ProblemType = Literal["reactions", "joints", "sections", "zero_force", "mixed"]
 
 
@@ -23,7 +23,8 @@ class MemberResponse(BaseModel):
 
 class SupportResponse(BaseModel):
     joint: str
-    kind: Literal["pin", "roller"]
+    kind: Literal["pin", "roller", "rocker"]
+    surface_deg: float | None = None
 
 
 class LoadResponse(BaseModel):
@@ -51,6 +52,7 @@ class TrussResponse(BaseModel):
 
 
 class ProblemResponse(BaseModel):
+    geometry_key: str | None = None
     problem_id: str
     problem: TrussResponse
     seed: int

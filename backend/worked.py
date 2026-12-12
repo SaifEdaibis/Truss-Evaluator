@@ -10,23 +10,19 @@ from .equilibrium import _assemble
 
 
 def _section_solution_steps(t: Truss, forces: dict[str, float], reactions: dict[str, float],
-                            reaction_step: dict[str, Any]) -> list[dict[str, Any]]:
+                            reaction_step: dict[str, Any], previous: set[str] | None = None) -> list[dict[str, Any]]:
     """Find and solve a three-member section using equilibrium of one side."""
     joints = list(t.joints)
     index = {joint.id: i for i, joint in enumerate(joints)}
     coords = {joint.id: joint for joint in joints}
-    reaction_map: dict[str, tuple[str, str]] = {}
-    for support in t.supports:
-        if support.kind == "pin":
-            reaction_map[f"R{support.joint}x"] = (support.joint, "x")
-        reaction_map[f"R{support.joint}y"] = (support.joint, "y")
     nodal_external = {joint.id: [0.0, 0.0] for joint in joints}
     for load in t.loads:
         nodal_external[load.joint][0] += load.fx
         nodal_external[load.joint][1] += load.fy
-    for key, value in reactions.items():
-        joint_id, axis = reaction_map[key]
-        nodal_external[joint_id][0 if axis == "x" else 1] += value
+    for support in t.supports:
+        for key, nx, ny in support.basis():
+            nodal_external[support.joint][0] += nx*reactions[key]
+            nodal_external[support.joint][1] += ny*reactions[key]
 
     candidates = []
     sides = (ids for size in range(2, len(joints)//2 + 1) for ids in combinations(coords, size))
@@ -36,9 +32,16 @@ def _section_solution_steps(t: Truss, forces: dict[str, float], reactions: dict[
         side = set(ids)
         cut = [member for member in t.members
                if (member.start in side) != (member.end in side)]
-        if len(cut) != 3:
+        if len(cut) != 3 or (previous and all(m.id in previous for m in cut)):
             continue
+        if any(s.surface_deg is not None for s in t.supports):
+            if not any(abs(forces[m.id])>1e-7 and (not previous or m.id not in previous) for m in cut):
+                continue
         pivot = coords[next(joint.id for joint in joints if joint.id in side)]
+        if any(s.surface_deg is not None for s in t.supports):
+            # Moments at a retained joint incident to two cut bars eliminate both.
+            pivot=max((coords[jid] for jid in ids),
+                      key=lambda j:sum(j.id in (m.start,m.end) for m in cut))
         matrix = np.zeros((3, 3))
         resultant = np.zeros(3)
         for joint_id in ids:
@@ -70,15 +73,22 @@ def _section_solution_steps(t: Truss, forces: dict[str, float], reactions: dict[
         raise InvalidTruss("Could not find a stable three-member section for this truss")
     _, side, terms, rhs, pivot_id = min(candidates, key=lambda item: item[0])
     equations = []
+    known = previous or set()
     for row, axis in enumerate(("x", "y", "moment")):
+        column = ("fx_coefficient", "fy_coefficient", "moment_coefficient")[row]
         equations.append({"axis": axis,
-                          "terms": [{"unknown": term["member"], "coefficient": float((term["fx_coefficient"], term["fy_coefficient"], term["moment_coefficient"])[row])}
-                                    for term in terms],
-                          "rhs": float(rhs[row])})
+                          "terms": [{"unknown": term["member"], "coefficient": float(term[column])}
+                                    for term in terms if term["member"] not in known],
+                          "rhs": float(rhs[row] - sum(term[column]*term["force"] for term in terms if term["member"] in known))})
     section = {"joint_ids": sorted(side, key=index.get), "member_ids": [term["member"] for term in terms],
                "pivot_joint": pivot_id}
+    detail = (f"Retain joints {', '.join(section['joint_ids'])} and assume tension along the cut bars. "
+              f"Take moments about {pivot_id}. A force whose line passes through {pivot_id} has zero moment arm. "
+              "Use the horizontal and vertical force balances for the remaining unknowns.")
+    if any(term["member"] in known for term in terms):
+        detail += " Substitute shared member forces from the first cut on the right-hand side."
     return [reaction_step,
-            {"title": "Method of sections", "detail": "Isolate the joints shown in the section diagram. Include its applied loads and support reactions, then apply force balance in x and y and moment balance about the marked joint.",
+            {"title": "Second section" if previous else "Method of sections", "detail": detail,
              "equations": equations, "members": terms, "section": section},
             {"title": "Check", "detail": "Section forces match the complete joint-equilibrium solution; every joint and the whole truss balance within tolerance."}]
 
@@ -95,9 +105,11 @@ def _solution_steps(t: Truss, forces: dict[str, float], reactions: dict[str, flo
     for load in t.loads:
         external[load.joint][0] += load.fx
         external[load.joint][1] += load.fy
+    basis = {key: (s.joint, nx, ny) for s in t.supports for key, nx, ny in s.basis()}
     for key, value in reactions.items():
-        joint_id, axis = key[1:-1], key[-1]
-        external[joint_id][0 if axis == "x" else 1] += value
+        jid, nx, ny = basis[key]
+        external[jid][0] += nx*value
+        external[jid][1] += ny*value
 
     reaction_ids = list(reactions)
     if len(reaction_ids) != 3:
@@ -109,13 +121,9 @@ def _solution_steps(t: Truss, forces: dict[str, float], reactions: dict[str, flo
         rhs[2] -= (point.x-pivot.x)*load.fy - (point.y-pivot.y)*load.fx
     matrix = np.zeros((3, 3))
     for col, key in enumerate(reaction_ids):
-        point = coords[key[1:-1]]
-        if key[-1] == "x":
-            matrix[0, col] = 1.0
-            matrix[2, col] = -(point.y-pivot.y)
-        else:
-            matrix[1, col] = 1.0
-            matrix[2, col] = point.x-pivot.x
+        jid, nx, ny = basis[key]
+        point = coords[jid]
+        matrix[:,col] = (nx, ny, (point.x-pivot.x)*ny - (point.y-pivot.y)*nx)
     reaction_equations = [{"axis": axis,
                            "terms": [{"unknown": key, "coefficient": float(matrix[row, col])}
                                      for col, key in enumerate(reaction_ids)],
@@ -126,6 +134,12 @@ def _solution_steps(t: Truss, forces: dict[str, float], reactions: dict[str, flo
         "detail": f"Apply whole-truss equilibrium. Take moments about support {t.supports[0].joint}, then solve the three reaction equations.",
         "equations": reaction_equations, "values": reactions, "show_reactions": True}]
 
+    for support in t.supports:
+        if support.kind != "pin" and support.surface_deg is not None:
+            key, nx, ny = support.basis()[0]
+            steps[0]["detail"] += (f" At {support.joint}, the surface angle is {support.surface_deg} degrees "
+                                  f"from +x. Its inward unit normal is (-sin a, cos a), "
+                                  f"so ({key}x, {key}y) = ({nx:.4f}, {ny:.4f}) times {key}.")
     if reactions_only:
         return steps
     solved: set[str] = set()

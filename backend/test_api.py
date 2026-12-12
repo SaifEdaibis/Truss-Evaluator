@@ -97,6 +97,19 @@ def test_unknown_generator_version_rejected():
     assert client.get("/api/problem", params={"version":"v999"}).status_code == 422
 
 
+def test_v2_section_targets_and_replay():
+    params=dict(seed=42,family="inverted",difficulty="hard",problem_type="mixed",version="v2")
+    problem=client.get("/api/problem",params=params).json()
+    assert problem==client.get("/api/problem",params=params).json()
+    assert problem["problem_id"]=="v2.42.hard.inverted.mixed"
+    response=client.get("/api/problem/42/solution",params={**params,"method":"sections"})
+    assert response.headers["cache-control"]=="no-store"
+    cuts=[s["section"] for s in response.json()["solution"]["steps"] if s["section"]]
+    assert len(cuts)==2
+    assert set(problem["target_members"])==set(cuts[0]["member_ids"]+cuts[1]["member_ids"])
+    assert client.get("/api/problem",params={**params,"version":"v1"}).status_code==422
+
+
 def test_v1_mixed_problem_geometry_and_loads_fixture():
     import hashlib
     import json

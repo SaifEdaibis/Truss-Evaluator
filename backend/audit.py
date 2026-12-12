@@ -26,18 +26,21 @@ def stiffness_forces(truss):
     for load in truss.loads:
         i = offsets[load.joint]
         loads[i:i+2] += (load.fx, load.fy)
-    fixed = {}
-    for support in truss.supports:
-        i = offsets[support.joint]
-        fixed[f"R{support.joint}y"] = i+1
-        if support.kind == "pin":
-            fixed[f"R{support.joint}x"] = i
-    free = sorted(set(range(count)) - set(fixed.values()))
-    u = np.zeros(count)
-    u[free] = np.linalg.solve(stiffness[np.ix_(free, free)], loads[free])
-    residual = stiffness @ u - loads
-    return {**{key: row @ u[dofs] for key, dofs, row in bars},
-            **{key: residual[i] for key, i in fixed.items()}}
+    # Lagrange multipliers for prescribed normal displacement. Assemble these
+    # constraints independently of the production force-equilibrium columns.
+    constraints = {}
+    for s in truss.supports:
+        i = offsets[s.joint]
+        for axis in ("xy" if s.kind=="pin" else ("y" if s.surface_deg is None else "n")):
+            row = np.zeros(count)
+            angle = np.deg2rad(s.surface_deg or 0)
+            row[i:i+2] = ((1,0) if axis=="x" else (0,1) if axis=="y" else (-np.sin(angle), np.cos(angle)))
+            constraints[f"R{s.joint}{axis}"] = row
+    C = np.array(list(constraints.values()))
+    system = np.block([[stiffness,-C.T],[C,np.zeros((len(C),len(C)))]])
+    answer = np.linalg.solve(system, np.r_[loads,np.zeros(len(C))])
+    u = answer[:count]
+    return {**{key: row @ u[dofs] for key,dofs,row in bars}, **dict(zip(constraints,answer[count:]))}
 
 
 def verify(truss, result):

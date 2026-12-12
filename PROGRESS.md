@@ -1,116 +1,119 @@
-# Truss Evaluator — Resume Notes
+# Truss Evaluator handover
 
-Updated: 2026-12-11 (geometry and diagram refinement)
+Updated 2026-12-11 after comprehensive audit and verification.
 
-## User goal
+## Phase 1 handover (historical)
 
-Significantly improve engineering problem complexity and redesign the website as a minimalist, white, textbook-style educational platform. Priorities are correct generated statically determinate trusses, accurate SVG/FBDs, clear method-of-joints and method-of-sections solutions, maintainability, and automated verification.
+The project runs as a FastAPI engineering backend and React/TypeScript/Vite frontend. Students select difficulty and problem type, generate a truss, and reveal a checked solution. There is no answer-entry workflow.
 
-## Completed in this work session
+Eight families are supported: Warren, Pratt, Howe, gable, polygonal, crossing, diamond and K-braced. Applied point loads are nonzero and axis-aligned. Geometry dimensions use metres, forces kN, positive y upward, and positive axial member force means tension. Supports are one pin and one vertical roller.
 
-### Engineering model and generator
+## Completed
 
-- Added `backend/generator.py`, separating generation from the equilibrium solver.
-- Added seeded Warren, Pratt, and Howe generators.
-- Easy, medium, and hard vary panel-count ranges, joint counts, applied-load counts, and force magnitudes. Generated structures range from 5 to 15 joints, with unequal panel widths/heights, inclined members, oblique or horizontal loads, and pin/roller support assignment at either end.
-- Added an optional triangular end panel for zero-force practice. Its load is aligned with one member, making the other added member zero by joint equilibrium.
-- Generation validates and solves each candidate before accepting it, retries rejected candidates, and supports selecting the problem family, difficulty, problem type, and method.
-- Hardened `backend/truss.py`: finite input checks, duplicate/invalid topology checks, coincident-joint and zero-length checks, non-jointed member crossing rejection, determinacy, relative rank checks, condition-number rejection, full-system solving, and joint/global equilibrium checks. Force and moment residuals use separate scales; global moment is checked about a support to reduce translation sensitivity.
-- Added actual equilibrium equation data for reactions and method of joints.
-- Added a method-of-sections search for a stable three-member cut. It solves the isolated side’s force and moment equations and checks the results against the full-truss solution.
+- Separated immutable structural model, matrix assembly, analysis, generation and worked-solution code across `backend/model.py`, `backend/equilibrium.py`, `backend/truss.py`, `backend/generator.py` and `backend/worked.py`.
+- Generator performs bounded retries and checks determinate full-rank geometry, conditioning, connectivity, intersections, loads and solution residuals. Difficulty uses a documented load and geometry score.
+- Added targeted reactions, joints, sections, zero-force and mixed practice. Section tasks select a verified three-member cut. Worked solution includes equations, answers, reactions and optional joint/section diagrams.
+- Added versioned problem links (`v1.<seed>.<difficulty>.<family>.<task>`), API load validation, frontend response checks and recoverable display errors.
+- SVG includes scaled/fitted diagrams, force legend and identifiers, dimensions, joint-coordinate table, enlarged view and collision-aware annotation placement.
+- Added independent unit-stiffness displacement audit and deterministic replay fixture.
+- Removed decorative scratch workspace. No answer submission API or input exists.
 
-### API and learning flow
+## Current architecture
 
-- Added typed Pydantic response contracts in `backend/schemas.py`.
-- The problem endpoint returns geometry and metadata but withholds the solution. The solution endpoint is called on reveal and disables caching.
-- Added family, problem-type, method, and difficulty parameters; section problems expose the three target member IDs before revealing the solution.
-- Made CORS origins configurable through `TRUSS_ALLOWED_ORIGINS`; frontend API origin uses `VITE_API_URL`.
+- `backend/model.py` defines joints, members, supports, loads and truss data.
+- `backend/equilibrium.py` assembles signed joint equilibrium equations.
+- `backend/truss.py` validates structures and solves reactions/member forces.
+- `backend/worked.py` constructs joint and section derivations.
+- `backend/generator.py` chooses seeded geometry, loads, difficulty and retries.
+- `backend/main.py` exposes versioned problem/solution APIs. `backend/schemas.py` validates API contracts.
+- `backend/audit.py` independently checks the production solution through the displacement method.
+- `frontend/src/api.ts` handles API and response validation. `frontend/src/main.tsx` owns workflow. `frontend/src/components/TrussDiagram.tsx`, `diagramLayout.ts`, and `geometryDimensions.ts` render SVG and annotations.
 
-### Frontend and visuals
+## Verification completed
 
-- Replaced the dark gradient dashboard with a white, restrained textbook-inspired layout, dark-gray/black text, sans-serif interface typography, serif equation typography, subtle borders, and responsive controls.
-- SVG diagrams scale and center around generated geometry, label joints and members, draw actual load-vector directions and magnitudes, show pin/roller symbols, and add dimension/extension lines with arrowheads.
-- Added a reaction free-body view and a method-of-sections free-body view, both using the same SVG renderer. The problem diagram stays free of solution annotations until reveal.
-- Added selectors for Warren/Pratt/Howe, reactions/joints/sections/zero-force, and difficulty. Changes generate a matching problem. Solutions have expandable numbered steps and answer summaries.
-- Added frontend API client/types in `frontend/src/api.ts`.
-- Extracted the SVG renderer into `frontend/src/components/TrussDiagram.tsx`, made SVG marker IDs unique per instance, and added a marked moment center to section free-body diagrams.
-- Made random family selection reproducible across problem generation and solution reveal, including when generator retries occur. Added an API regression test for this case.
+- Backend suite: **209 passed**, one upstream Starlette/httpx test-client deprecation warning.
+- Deterministic audit: **5,040 accepted** problems over 8 families × 3 difficulties × 210 seeds. There were 364 difficulty-score rejections and no topology, numerical, retry exhaustion, or solver disagreement failures. Maximum independent force difference was `7.71e-13 kN`.
+- Frontend production build passed.
+- Edge browser suite passed 16 family/viewport cases at 1280 and 390 px, plus replay, generation, selection, reveal/hide, arrows, SVG text overlap and invalid-link checks. Screenshots were inspected for pitched, crossing, diamond and mobile cases.
+- Benchmark details, tolerances, family rejection counts and dependency review are in `AUDIT.md`.
 
-### Setup and tests added
+## Known limitations and outstanding verification
 
-- Added `.gitignore`, updated README setup and problem-family documentation, added `httpx` for FastAPI TestClient, and added `.github/workflows/ci.yml` to run backend tests and frontend production builds.
-- Replaced the old triangular-only tests with tests for all families/difficulties, equilibrium, a hand-calculated triangle reference case, zero-force generation, section cuts, worked equations, reproducibility, unequal panels/oblique loads/support orientation variation, invalid inputs, duplicate supports, mechanisms, and zero-length geometry.
-- Added API tests for withholding solutions, deterministic reveal, section answers, zero-force questions, and invalid query values.
+- Version 1 replay has one golden fixture. Historical unversioned seeds have no compatibility promise. Changes affecting generation or selection must preserve v1 behavior or introduce a new version.
+- Difficulty thresholds are engineering heuristics, not calibrated against CIV100 student performance.
+- Browser fixtures cover representative deterministic cases. They do not prove collision-free placement for every seed, especially section reactions and cut-force labels. Dense mobile diagrams may need enlargement.
+- The bilateral pin/roller model does not model uplift, buckling, material failure or member bending.
+- Performance data is local microbenchmark data, not a concurrent load test.
+- `backend/requirements.txt` uses compatible ranges rather than a backend lock file. The frontend lock file is committed.
+- The final CI workflow was edited to include browser tests. Confirm GitHub Actions YAML and Chromium installation under its Linux runner.
+- Review the current uncommitted diff before commit. No commit or deployment has been made.
 
-### Remaining engineering review item
+## Prioritized next steps
 
-- Method-of-joints solution steps now solve each eligible joint from its displayed equations, only advancing when the local coefficient matrix has sufficient rank and the result agrees with the independent full-system solution. Coupled leftovers are explicitly labeled and separated from the sequential steps.
-- Added regression tests that evaluate each joint step from that step's own values, reject invalid crossing-member geometry, and confirm exact chord/post alignment for every family and difficulty. All are included in the passing backend suite.
-- Removed the ruled-paper gradient and remaining light-gray equation/hint fills to honor the white-background visual direction.
+1. **Confirm CI workflow end to end.** Check `.github/workflows/ci.yml`; verify working directories for Python test dependencies, browser launch, Chromium install and `TEST_PYTHON`.
+2. **Protect v1 replay.** Add representative golden fixtures by family and problem type before changing generator sequencing. Relevant files: `backend/test_api.py`, `backend/generator.py`, `backend/main.py`.
+3. **Extend visual regression coverage.** Add section diagrams, multi-load corner cases and additional deterministic seeds, then inspect screenshots. Relevant files: `frontend/tests/browser.mjs`, `frontend/src/components/TrussDiagram.tsx`.
+4. **Calibrate difficulty.** Have CIV100 instructors/students review score bands and representative problems. Relevant file: `backend/generator.py`.
+5. **Review deployment dependency policy.** Decide whether to lock backend production and development dependencies. Relevant files: `backend/requirements.txt`, `backend/requirements-dev.txt`.
 
-### Geometry and diagram refinement
+## Run and test commands
 
-- Replaced per-joint coordinate jitter with clean textbook geometry: lower chords are exactly level; Pratt/Howe upper chords are level with exactly vertical posts; Warren upper joints are centered over level lower panels and share a common height. Panel lengths use 0.5 m increments and truss heights vary in clean 0.5 m increments across generated problems.
-- Changed the zero-force extension into a level overhang panel. The load remains collinear with the horizontal extension member and the other member is zero-force. The extension panel is included in the horizontal dimension chain.
-- Rebuilt the SVG renderer around a uniform coordinate scale and larger reserved margins. It now labels each lower panel length and the truss rise, uses larger textbook line weights/joint markers/support symbols/arrows, splits applied-load magnitude and angle into two lines, and states the +x counterclockwise angle convention and geometry construction rules in the prompt.
-- Browser preview was checked for a Howe truss and a Pratt zero-force example at a compact viewport. The rightmost load arrow was initially too close to the viewBox edge; plot margins were increased and the production build was rerun. A full section-FBD browser review remains outstanding.
+From the repository root in PowerShell:
 
-## Verification status
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --reload --port 8000
+```
 
-- Frontend: latest `npm run build` passed after the SVG and coordinate-margin changes. TypeScript compilation and Vite production bundling succeeded (32 modules transformed).
-- Latest frontend build output: `dist/assets/index-D71FsWPx.css` and `dist/assets/index-CLxtWImO.js` (157.30 kB before gzip). The sandboxed build attempt still fails on esbuild directory access; the approved elevated build succeeds.
-- Backend: ` .\\.venv\\Scripts\\python.exe -m pytest -q` passed after the geometry generator and regression-test changes: **52 passed**.
-- The test run emitted one Starlette deprecation warning from the installed httpx/TestClient integration (`httpx2` recommended by Starlette). It did not affect the tests.
-- Direct sandboxed execution still reports access denied for the venv base interpreter; elevated execution works. `py_compile` also passed earlier.
-- `git diff --check` passed; only a line-ending warning for README appeared.
-- The local API returned generated problem data in the browser preview. Full API endpoint coverage remains in the backend TestClient suite; no separate live API smoke matrix was run.
+In another terminal:
 
-## Exact next steps
+```powershell
+cd frontend
+npm ci
+npm run dev
+```
 
-1. **Verify the final generator in the API.** Check all families and zero-force geometry over multiple seeds; confirm hidden solutions and section target consistency.
-2. **Inspect remaining diagrams in a browser.** Review Warren and section/reaction free-body diagrams at desktop and mobile widths; check label, arrow, and dimension clearances at the actual viewport sizes.
-3. **Run final regressions.** Rerun the 52-test backend suite and frontend build after any follow-up fixes. Consider numeric answer entry/feedback as a separate usability milestone.
+Backend and independent audit:
 
-## Files changed/added
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m backend.audit
+```
 
-- `backend/truss.py`
-- `backend/generator.py`
-- `backend/main.py`
-- `backend/schemas.py`
-- `backend/test_truss.py`
-- `backend/test_api.py`
-- `backend/requirements.txt`
-- `frontend/src/main.tsx`
-- `frontend/src/components/TrussDiagram.tsx`
-- `frontend/src/api.ts`
-- `frontend/src/style.css`
-- `frontend/.env.example`
-- `.github/workflows/ci.yml`
-- `.gitignore`
-- `README.md`
+Frontend build and browser checks from `frontend`:
 
-The changes are uncommitted. The renderer extraction is complete; backend tests and live API/browser verification remain unfinished.
+```powershell
+npm run build
+node tests/browser.mjs
+```
 
-## Advanced geometry work (2026-12-11)
+The browser suite uses installed Edge by default. Set `TEST_BROWSER=chromium` after installing Playwright Chromium. Set `TEST_PYTHON` to the absolute project interpreter when the default path does not apply.
 
-- Added controlled `gable` and `polygonal` roof families. Their upper chord joint coordinates follow explicit peaked/eave profiles while the lower chord remains horizontal; dimensions remain tied to solver coordinates.
-- Added a `crossing` family with a pair of bars that geometrically intersect without a joint. `Truss.non_joint_crossings` records declared intersections; validation only allows a declared pair when it truly crosses, and still rejects undeclared intersections.
-- Preserved crossing metadata through the API and frontend types. The SVG draws a small break in one crossing bar and labels the convention. Pitched-family diagrams annotate each upper joint elevation.
-- Added family choices and geometry descriptions in the UI, roof-profile and crossing solver tests, and an API serialization test.
-- Validation: backend suite **89 passed**, with one upstream Starlette/httpx deprecation warning; frontend `npm run build` passed (32 modules).
+## Phase 1 resume point (historical)
 
-### Remaining follow-up
+Start with the uncommitted `git status` and `.github/workflows/ci.yml`. The last full verification passed locally, but the final CI workflow edit still needs validation in its target Linux runner. Make only fixes needed to get CI green, rerun its commands, then summarize the resulting diff. Do not repeat the 5,040-case stress audit unless generator or solver behavior changes.
 
-1. Inspect pitched and crossing SVGs in browser at desktop/mobile sizes; specifically check elevation text, force-label clearance, and dimension placement.
-2. Consider broader support arrangements after defining and validating their reaction constraints.
-3. Review the current method-of-sections selection on new topologies and add a focused test showing that the chosen cut isolates a useful portion with three unknowns.
-4. Re-run backend and frontend checks after any diagram adjustments. Starlette's TestClient deprecation warning remains dependency housekeeping, not a test failure.
+## Phase 2 handover
 
-## Multi-level geometry and diagram inspection (2026-12-11)
+The browser now generates v2 exercises across 14 families. Six additions cover tapered cantilevers, overhangs, inversion including triangular profiles, polygonal bowstrings, hybrid K panels and irregular triangulation. Original v1 links replay their original loads, geometry, bearings and requested members. The engineering model uses metres, kN and counterclockwise-positive moments.
 
-- Added a diamond-refined panel: a new central joint connects to all four panel corners, replacing the panel's original diagonal and one post. This produces four triangular subpanels while increasing the joint/member count by the required determinate increment.
-- Added a K-braced family: one or two separated panels receive an intermediate vertical joint and paired diagonals. The panel's original diagonal is replaced, preserving the determinacy count.
-- Added both families to API response types and the UI selector. Hard cases cap panel count so intermediate joints and the optional zero-force extension stay within 15 joints.
-- Improved member-ID placement by testing both sides of each bar and choosing the position with the most clearance from joints, other member labels, loads, and neighboring bars.
-- Inspected an actual live K-braced browser rendering. The geometry, dimensions, supports, and arrows were legible, but several member IDs crowded intermediate joints; this led to the label-placement update. The browser-control host closed before a post-update screenshot could be captured, so the final visual adjustment still needs browser verification.
-- Added a 12-seed reliability sweep for every family. Validation after these changes: complete backend suite **125 passed** with one Starlette/httpx deprecation warning. The frontend production build passed (32 modules; output JS 159.84 kB before gzip).
+| Responsibility | Files |
+|---|---|
+| Frozen v1 templates and seeded generation | `backend/generator.py` |
+| V2 geometry, tangent supports, exterior ray clearance, contact-compatible loads, local zero rules, difficulty and shape signature | `backend/advanced.py` |
+| Support orientation and reaction basis, equilibrium assembly, full-rank/contact/residual checks | `backend/model.py`, `backend/equilibrium.py`, `backend/truss.py` |
+| Joint and section equations, retained side, moment center and known forces from an earlier cut | `backend/worked.py` |
+| Versioned generation and replay, target member lists and response contracts | `backend/main.py`, `backend/schemas.py`, `frontend/src/api.ts` |
+| Recent shape history, selection, solution reveal and replay links | `frontend/src/main.tsx` |
+| Rotated bearings, rockers, exterior arrows, cut FBDs, dimension recovery and text tracks | `frontend/src/components/TrussDiagram.tsx`, `geometryDimensions.ts`, `diagramLayout.ts` in the same directory |
+| Independent constrained stiffness solver, replay and analytical fixtures, stratified stress and performance measurements | `backend/audit.py`, `backend/audit_v2.py`, `backend/test_advanced.py`, `backend/test_api.py` |
+| Real-browser regression suite and local screenshot output | `frontend/tests/browser.mjs`, ignored `frontend/.artifacts/` |
+
+**Verification checkpoint.** The 209-test baseline increased to 231 passing tests. The v2 audit accepted 10,080 of 11,709 candidates without exhausted requests or disagreements outside tolerance. It found 2,879 vertically offset support pairs, 699 double overhangs and 1,344 two-cut exercises. An independent stiffness formulation agreed within 1.145e-10 kN. The engineering report gives counts and rejection reasons for every family, contact orientations, measured repetition and timings. Browser regression covers 88 version/family/viewport combinations and the generation/replay/solution workflow. Screenshots include two retained free bodies per added family at desktop width.
+
+**Resume and verify.** From the repository root use the existing environment and start the API and frontend in separate terminals using the commands above. Run `.\.venv\Scripts\python -m pytest -q` and `.\.venv\Scripts\python -m backend.audit_v2` for mechanics, then `npm run build` and `node tests/browser.mjs` from `frontend`. See the README for installation and browser selection. Changes remain in the working tree.
+
+1. Review the local changes and run the existing Linux CI workflow in its intended environment. Local verification used Windows and Edge. Relevant files are `.github/workflows/ci.yml`, `frontend/tests/browser.mjs` and the backend requirements.
+2. Broaden visual comparisons beyond seed 42, especially wall bearings, closely spaced interior elevations and compact retained free bodies. At 360 px the fitted overview is small; the enlarged view and exact coordinate table support detailed reading. Start with `frontend/src/components/TrussDiagram.tsx`, `geometryDimensions.ts` and `frontend/tests/browser.mjs`.
+3. Evaluate the difficulty bands and local zero-rule explanations against student work. Current geometry signatures detect equivalent normalized shapes and allow repeats after a bounded redraw budget. Hybrid families cover a subset of possible web combinations. Start with `backend/advanced.py`, `backend/worked.py` and `backend/audit_v2.py`. Make a new generator version before changing accepted v2 seed behavior.

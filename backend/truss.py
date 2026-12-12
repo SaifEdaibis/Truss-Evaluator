@@ -1,7 +1,7 @@
 """Planar truss generation, validation, and equilibrium solver."""
 from __future__ import annotations
 
-from math import hypot, isfinite
+from math import sin, cos, radians, hypot, isfinite
 from typing import Any
 
 import numpy as np
@@ -56,12 +56,13 @@ def _validated_system(truss: Truss) -> tuple[np.ndarray, np.ndarray, list[str]]:
     if len({support.joint for support in truss.supports}) != len(truss.supports):
         raise InvalidTruss("A joint may have only one support definition")
     joint_set = set(joint_ids)
-    if any(support.joint not in joint_set or support.kind not in ("pin", "roller") for support in truss.supports):
-        raise InvalidTruss("Each support must be a pin or roller attached to an existing joint")
+    if any(support.joint not in joint_set or support.kind not in ("pin", "roller", "rocker") for support in truss.supports):
+        raise InvalidTruss("Each support must be a pin, roller or rocker attached to an existing joint")
     if any(member.start not in joint_set or member.end not in joint_set for member in truss.members):
         raise InvalidTruss("Every member endpoint must reference an existing joint")
-    reaction_names = {f"R{support.joint}{axis}" for support in truss.supports
-                      for axis in (("x", "y") if support.kind == "pin" else ("y",))}
+    if any(s.surface_deg is not None and not _is_finite_number(s.surface_deg) for s in truss.supports):
+        raise InvalidTruss("Support orientation must be finite")
+    reaction_names = {key for s in truss.supports for key, _, _ in s.basis()}
     if set(member_ids) & reaction_names:
         raise InvalidTruss("Member IDs may not collide with support reaction IDs")
     if any(member.start == member.end for member in truss.members):
@@ -71,8 +72,8 @@ def _validated_system(truss: Truss) -> tuple[np.ndarray, np.ndarray, list[str]]:
         raise InvalidTruss("Duplicate members connect the same pair of joints")
     if any(not _is_finite_number(load.fx) or not _is_finite_number(load.fy) for load in truss.loads):
         raise InvalidTruss("Applied loads must be finite numbers")
-    if sorted(s.kind for s in truss.supports) != ["pin", "roller"]:
-        raise InvalidTruss("Expected one pin and one vertical roller")
+    if len(truss.supports) != 2 or sum(s.kind == "pin" for s in truss.supports) != 1:
+        raise InvalidTruss("Expected one pin and one roller or rocker")
     if any((load.fx == 0) == (load.fy == 0) for load in truss.loads):
         raise InvalidTruss("Applied loads must be nonzero and axis aligned")
     if m + r != 2 * j:
@@ -87,6 +88,14 @@ def _validated_system(truss: Truss) -> tuple[np.ndarray, np.ndarray, list[str]]:
             if hypot(first.x-second.x, first.y-second.y) <= coordinate_tolerance:
                 raise InvalidTruss("Distinct joints may not occupy the same coordinates")
     joint_map = {joint.id: joint for joint in truss.joints}
+    for support in truss.supports:
+        if support.surface_deg is None:
+            continue
+        angle = radians(support.surface_deg)
+        anchor = joint_map[support.joint]
+        if any(-(point.x-anchor.x)*sin(angle)+(point.y-anchor.y)*cos(angle) < -coordinate_tolerance
+               for point in truss.joints):
+            raise InvalidTruss("Supporting surface intersects the structure")
     member_by_id = {member.id: member for member in truss.members}
     declared_crossings = {frozenset(pair) for pair in truss.non_joint_crossings}
     if any(len(pair) != 2 or pair[0] == pair[1] or any(mid not in member_by_id for mid in pair)
@@ -157,20 +166,20 @@ def solve_truss(truss: Truss, method: str = "joints") -> dict[str, Any]:
         raise InvalidTruss("Solution failed joint equilibrium check")
     result = dict(zip(unknowns, map(float, x)))
     forces = {m.id: result[m.id] for m in truss.members}
-    reaction_ids = [f"R{s.joint}{axis}" for s in truss.supports
-                    for axis in (("x", "y") if s.kind == "pin" else ("y",))]
-    reactions = {key: result[key] for key in reaction_ids}
-    # Independently check global force and moment equilibrium.
-    fx = sum(l.fx for l in truss.loads) + sum(v for k, v in reactions.items() if k.endswith("x"))
-    fy = sum(l.fy for l in truss.loads) + sum(v for k, v in reactions.items() if k.endswith("y"))
+    basis = {key: (s.joint, nx, ny) for s in truss.supports for key, nx, ny in s.basis()}
+    reactions = {key: result[key] for key in basis}
+    if any(result[key] < -force_tolerance for key in basis if key.endswith("n")):
+        raise InvalidTruss("Contact would require tension")
+    fx = sum(l.fx for l in truss.loads) + sum(v*basis[k][1] for k,v in reactions.items())
+    fy = sum(l.fy for l in truss.loads) + sum(v*basis[k][2] for k,v in reactions.items())
     coords = {j.id: j for j in truss.joints}
     moment_pivot = coords[truss.supports[0].joint]
     moment = sum((coords[l.joint].x-moment_pivot.x) * l.fy -
                  (coords[l.joint].y-moment_pivot.y) * l.fx for l in truss.loads)
     for k, v in reactions.items():
-        joint, axis = k[1:-1], k[-1]
+        joint, nx, ny = basis[k]
         pos = coords[joint]
-        moment += (pos.x-moment_pivot.x) * v if axis == "y" else -(pos.y-moment_pivot.y) * v
+        moment += ((pos.x-moment_pivot.x)*ny - (pos.y-moment_pivot.y)*nx)*v
     global_force_scale = max(1.0, sum(abs(l.fx) + abs(l.fy) for l in truss.loads),
                              sum(abs(value) for value in reactions.values()))
     global_moment_scale = max(1.0,

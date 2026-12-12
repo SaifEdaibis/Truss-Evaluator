@@ -30,10 +30,12 @@ try {
   browser=await chromium.launch({channel:process.env.TEST_BROWSER || 'msedge',headless:true});
   const page=await browser.newPage();
   await mkdir('.artifacts',{recursive:true});
-  for (const width of [1280,390]){
+  for (const width of [360,768,1280,1920]){
     await page.setViewportSize({width,height:900});
-    for(const [family,level] of [['warren','easy'],['pratt','medium'],['howe','medium'],['gable','hard'],['polygonal','hard'],['crossing','hard'],['diamond','hard'],['k_braced','hard']]){
-      const id='v1.42.'+level+'.'+family+'.mixed';
+    const original=[['warren','easy'],['pratt','medium'],['howe','medium'],['gable','hard'],['polygonal','hard'],['crossing','hard'],['diamond','hard'],['k_braced','hard']];
+    const added=['cantilever','overhang','inverted','bowstring','hybrid','irregular'];
+    for(const [family,level,advanced] of [...added.map(f=>[f,'hard',true]),...original.map(pair=>[...pair,true]),...original.map(pair=>[...pair,false])]){
+      const id=(advanced?'v2.42.':'v1.42.')+level+'.'+family+'.mixed';
       await page.goto(ui+'/?problem='+id);
       await page.getByRole('link',{name:id,exact:true}).waitFor();
       const svg=page.locator('svg').first();
@@ -46,6 +48,24 @@ try {
         return dx>0?'Right':dx<0?'Left':dy>0?'Down':'Up';
       }));
       assert.deepEqual(directions,await legend.allTextContents());
+      if(advanced){
+        assert.ok(await svg.locator('.load').evaluateAll(lines=>lines.every(l=>{
+          const x=l.x2.baseVal.value,y=l.y2.baseVal.value;
+          const j=l.ownerSVGElement.querySelector('.joint[data-joint="'+l.dataset.joint+'"]');
+          if(!j || Math.abs(Math.hypot(j.cx.baseVal.value-x,j.cy.baseVal.value-y)-9)>0.01)return false;
+          // Sample the actual shaft against all drawn member outlines, including collinear bars.
+          return [...l.ownerSVGElement.querySelectorAll('.member-outline')].every(bar=>{
+            const a=bar.x1.baseVal.value,b=bar.y1.baseVal.value;
+            const dx=bar.x2.baseVal.value-a,dy=bar.y2.baseVal.value-b;
+            for(let i=0;i<=45;i++){
+              const px=x+(l.x1.baseVal.value-x)*i/45,py=y+(l.y1.baseVal.value-y)*i/45;
+              const t=Math.max(0,Math.min(1,((px-a)*dx+(py-b)*dy)/(dx*dx+dy*dy)));
+              if(Math.hypot(px-a-t*dx,py-b-t*dy)<5)return false;
+            }
+            return true;
+          });
+        })));
+      }
       const overlaps=await svg.evaluate(node=>{
         const labels=Array.from(node.querySelectorAll('text'));
         return labels.flatMap((a,i)=>labels.slice(i+1).filter(b=>{
@@ -54,13 +74,38 @@ try {
         }).map(b=>[a.textContent,b.textContent]));
       });
       assert.deepEqual(overlaps,[],id);
+      assert.ok(await svg.evaluate(node=>{
+        const view=node.viewBox.baseVal;
+        return [...node.querySelectorAll('text')].every(text=>{
+          const b=text.getBBox();
+          return b.x>=view.x && b.y>=view.y && b.x+b.width<=view.width && b.y+b.height<=view.height;
+        });
+      }),id+' clipped text');
       const box=await svg.boundingBox();
       assert.ok(box.x>=0 && box.x+box.width<=width+1);
       assert.equal(await page.locator('input,textarea').count(),0);
-      await page.locator('.figure-wrap').screenshot({path:'.artifacts/'+family+'-'+width+'.png'});
+      await page.locator('.figure-wrap').screenshot({path:'.artifacts/'+(advanced?'':'v1-')+family+'-'+width+'.png'});
+      if(added.includes(family) && width===1280){
+        await page.getByRole('button',{name:/Show worked solution/}).click();
+        await page.locator('.solution').waitFor();
+        const cuts=page.locator('.step').filter({has:page.locator('.cut-force')});
+        assert.equal(await cuts.count(),2);
+        for(let i=0;i<2;i++){
+          await cuts.nth(i).locator(':scope > summary').click();
+          await cuts.nth(i).locator('.section-diagram').screenshot({path:'.artifacts/'+family+'-cut-'+i+'.png'});
+        }
+      }
     }
   }
   const renderMs=await page.evaluate(async (api)=>{
+    const {buildVerticalDimensionPlan}=await import('/src/components/geometryDimensions.ts');
+    const joints=[{id:'A',x:0,y:0},{id:'B',x:2,y:1},{id:'C',x:4,y:2}];
+    const bars=[{start:'A',end:'B'},{start:'B',end:'C'}];
+    const levels=points=>buildVerticalDimensionPlan(points,200,300,40,[],bars).levels.join(',');
+    if(levels(joints)!=='0,2' || levels([...joints,{id:'D',x:7,y:1}])!=='0,1,2' ||
+       levels([joints[0],{...joints[1],y:1.5},joints[2]])!=='0,1.5,2'){
+      throw Error('Dimension reduction must retain every independent elevation');
+    }
     const React=(await import('/node_modules/.vite/deps/react.js')).default;
     const client=await import('/node_modules/.vite/deps/react-dom_client.js');
     const {TrussDiagram}=await import('/src/components/TrussDiagram.tsx');
@@ -100,7 +145,7 @@ try {
   await page.goto(ui+'/?problem=v999.invalid');
   await page.getByRole('alert').waitFor();
   assert.equal(await page.locator('.figure-wrap svg').count(),0);
-  console.log('16 family/viewport cases and student workflow passed');
+  console.log('88 family/viewport cases and student workflow passed');
 } finally {
   await browser?.close();
   for(const process of servers) process.kill();
