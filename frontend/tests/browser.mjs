@@ -1,4 +1,8 @@
 // Run from frontend after installing a Chromium browser. Both servers are local.
+import {verifyFrames} from './frames.mjs';
+import {verifyLessons} from './lessons.mjs';
+import {verifyReview} from './review.mjs';
+import {verifyWorkspace} from './workspace.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
@@ -30,6 +34,10 @@ try {
   browser=await chromium.launch({channel:process.env.TEST_BROWSER || 'msedge',headless:true});
   const page=await browser.newPage();
   await mkdir('.artifacts',{recursive:true});
+  await verifyFrames(page,ui);
+  await verifyLessons(page,ui);
+  await verifyWorkspace(browser,ui,api);
+  await verifyReview(browser,ui);
   for (const width of [360,768,1280,1920]){
     await page.setViewportSize({width,height:900});
     const original=[['warren','easy'],['pratt','medium'],['howe','medium'],['gable','hard'],['polygonal','hard'],['crossing','hard'],['diamond','hard'],['k_braced','hard']];
@@ -38,7 +46,7 @@ try {
       const id=(advanced?'v2.42.':'v1.42.')+level+'.'+family+'.mixed';
       await page.goto(ui+'/?problem='+id);
       await page.getByRole('link',{name:id,exact:true}).waitFor();
-      const svg=page.locator('svg').first();
+      const svg=page.locator('.figure-wrap .diagram-svg').first();
       const legend=page.locator('.force-legend-direction');
       assert.deepEqual(await legend.count(), await svg.locator('.load').count());
       assert.ok((await legend.allTextContents()).every(t=>['Up','Down','Left','Right'].includes(t)));
@@ -78,21 +86,22 @@ try {
         const view=node.viewBox.baseVal;
         return [...node.querySelectorAll('text')].every(text=>{
           const b=text.getBBox();
-          return b.x>=view.x && b.y>=view.y && b.x+b.width<=view.width && b.y+b.height<=view.height;
+          return b.x>=view.x && b.y>=view.y && b.x+b.width<=view.x+view.width && b.y+b.height<=view.y+view.height;
         });
       }),id+' clipped text');
       const box=await svg.boundingBox();
       assert.ok(box.x>=0 && box.x+box.width<=width+1);
-      assert.equal(await page.locator('input,textarea').count(),0);
+      assert.ok(await page.locator('.answer-row input, .answer-row select').count()>0);
       await page.locator('.figure-wrap').screenshot({path:'.artifacts/'+(advanced?'':'v1-')+family+'-'+width+'.png'});
       if(added.includes(family) && width===1280){
         await page.getByRole('button',{name:/Show worked solution/}).click();
         await page.locator('.solution').waitFor();
-        const cuts=page.locator('.step').filter({has:page.locator('.cut-force')});
+        const cuts=page.locator('.step').filter({has:page.locator('.step-title',{hasText:/^(Method of sections|Second section)$/})});
         assert.equal(await cuts.count(),2);
         for(let i=0;i<2;i++){
           await cuts.nth(i).locator(':scope > summary').click();
-          await cuts.nth(i).locator('.section-diagram').screenshot({path:'.artifacts/'+family+'-cut-'+i+'.png'});
+          assert.equal(await cuts.nth(i).locator('.cut-force').count(),3);
+          await cuts.nth(i).locator('.step-body').screenshot({path:'.artifacts/'+family+'-cut-'+i+'.png'});
         }
       }
     }
@@ -138,14 +147,51 @@ try {
   await page.getByLabel('PROBLEM TYPE').selectOption('joints');
   await page.waitForURL(/joints$/);
   await page.getByRole('button',{name:/Show worked solution/}).click();
-  const joint=page.locator('.step').filter({has:page.getByText('Joint free-body diagram (tension assumed)',{exact:true})}).first();
+  const joint=page.locator('.step').filter({has:page.locator('.step-title',{hasText:/^Joint /})}).first();
   await joint.locator(':scope > summary').click();
-  await joint.getByText('Joint free-body diagram (tension assumed)',{exact:true}).click();
+  await joint.getByRole('button',{name:/ΣFy/}).click();
   await joint.getByRole('img',{name:/Free-body diagram of joint/}).waitFor();
   await page.goto(ui+'/?problem=v999.invalid');
   await page.getByRole('alert').waitFor();
   assert.equal(await page.locator('.figure-wrap svg').count(),0);
   console.log('88 family/viewport cases and student workflow passed');
+  const exams=['v3.0.easy.mixed','v3.3.easy.mixed','v3.6.easy.mixed','v3.7.medium.mixed',
+    'v3.17.medium.mixed','v3.0.hard.mixed','v3.3.hard.mixed','v3.6.hard.mixed','v3.9.hard.mixed','v3.17.hard.mixed'];
+  for(const width of [360,1280]){
+    await page.setViewportSize({width,height:900});
+    for(const id of exams){
+      await page.goto(ui+'/?problem='+id);
+      await page.getByRole('link',{name:id,exact:true}).waitFor();
+      assert.ok(await page.locator('.exam-prompt li').count()>0);
+      assert.equal(await page.getByLabel('TRUSS FAMILY').count(),0);
+      if(id==='v3.3.easy.mixed')assert.ok((await page.locator('.figure-wrap .dimension-label').allTextContents()).includes('3 × 0.5 m'));
+      if(id==='v3.9.hard.mixed'){
+        assert.equal(await page.locator('.exam-figure').count(),2);
+        assert.equal(await page.locator('.figure-wrap .load').count(),0);
+      }
+      if(id==='v3.17.hard.mixed')assert.match(await page.locator('.force-legend-magnitude').innerText(),/unknown/);
+      const clipped=await page.locator('.figure-wrap svg').evaluateAll(figs=>figs.some(f=>{
+        const r=f.getBoundingClientRect();return r.left<0||r.right>innerWidth+1;
+      }));
+      assert.equal(clipped,false,id);
+      await page.locator('.figure-wrap').screenshot({path:'.artifacts/'+id+'-'+width+'.png'});
+      await page.getByRole('button',{name:/Show worked solution/}).click();
+      await page.locator('.solution').waitFor();
+      if(id==='v3.9.hard.mixed'){
+        const reactions=page.locator('.step').filter({has:page.getByText('Support reactions',{exact:true})});
+        await reactions.locator(':scope > summary').click();
+        assert.equal(await reactions.locator('.load').count(),2);
+        await page.locator('.solution').screenshot({path:'.artifacts/exam-transfer-solution-'+width+'.png'});
+      }
+    }
+  }
+  await page.evaluate(()=>localStorage.clear());
+  await page.goto(ui+'/?problem=v3.0.medium.mixed');
+  await page.waitForURL(/v3[.].*[.]mixed$/);
+  await page.getByLabel('PROBLEM TYPE').selectOption('materials');
+  await page.waitForURL(/materials$/);
+  assert.ok(await page.locator('.answer-row input, .answer-row select').count()>0);
+  console.log('20 exam viewport cases and fresh exam selection passed');
 } finally {
   await browser?.close();
   for(const process of servers) process.kill();

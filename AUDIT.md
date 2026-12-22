@@ -1,5 +1,61 @@
 # Truss Evaluator engineering and QA audit
 
+## Frame practice, generator f1
+
+The integration baseline passed 328 backend tests, the frontend build and the full Edge truss suite. The final backend suite passed **339 tests** with the existing Starlette test-client deprecation warning. The production build passed. Frame question and solution endpoints are separate, and only the solution response exposes solved values. The existing Trusses workspace already included answer checking at baseline. Frames has no answer field, grading route or submission control.
+
+**Analytical checks.** Independent hand fixtures cover an overhanging bracket with a compression strut, a suspended beam between offset arms, pin/roller/rocker bearings, fixed-end reaction moments, a vertical UDL against a wall rocker, and combined point, uniform and couple loading. For example, a 12 kN resultant at 2 m from the release and an 8 kN·m clockwise couple require an 8 kN upward end bearing at 4 m. On the fixed member the hinge then acts downward at 4 kN, requiring a 16 kN·m counterclockwise support moment. Fixtures also exercise reverse link force, loss of contact, a square singular system, excess restraints, incompatible loading and excessive conditioning.
+
+**Independent corpus.** Run `python -m backend.frames.verify`. For each released connection the verifier cuts the frame there and takes moments of one side about the hinge. It combines those equations with three global balances to find external reactions. Force equilibrium of each cut side then gives the internal hinge force. UDLs enter the reference calculation as two half-loads at the segment ends. The production solver instead assembles three balance rows per body with explicit hinge unknowns and a midpoint resultant. The audit checks individual-body and whole-frame balance, equal-and-opposite interactions, all reaction components, hinge components and the signed directions, magnitudes or classifications in the requested answer text.
+
+| Deterministic stratum | Accepted |
+|---|---:|
+| Easy bracket / hinged cantilever | 102 / 102 |
+| Medium portal / bracket / hinged cantilever | 68 / 68 / 68 |
+| Hard suspended span / articulated girder | 102 / 102 |
+
+Seeds 0–203 at each difficulty produced **612 accepted problems from 614 candidates**. Both rejected candidates required tensile bearing contact. There were zero exhausted requests, numerical failures or reference disagreements above 1e−8. The maximum absolute discrepancy was 8.98e−14 in the corresponding force or moment unit (rounded up). In a local run, generation and solution of the reference exercise by the production generator took **0.157 ms mean, 0.149 ms median and 0.212 ms p95**. These timings exclude independent verification, lesson rendering and network latency.
+
+**Browser evidence.** Headless Edge on Windows rendered seven frame replays at 390 × 860 and 1280 × 860 CSS pixels. Tests cover all five families, fixed and rocker bearings, a vertical wall roller, solution reveal/hide, all isolated bodies and the whole frame, enlargement, replay, level selection, navigation, invalid IDs and recovery from a failed solution request. The suite checks all visible SVG labels for bounds and pairwise text intersections. Screenshot inspection included a mobile three-body girder and its free body, a wall bearing, a portal elbow and crown hinge, a wall bracket, and a suspended span with vertical and horizontal loaded segments. This exposed mobile annotation conflicts, prompting reserved dimension space, revised label placement and station leaders.
+
+The full browser command exited successfully, including the ten truss lesson figures, interactive workspace checks, 88 historical truss family/viewport cases and 20 exam viewport cases.
+
+The samples cover one browser engine, with phone dimensions emulated on a desktop. Physical phones, other engines, exhaustive random diagram layout and student-calibrated difficulty remain unverified. Captures are available in the ignored `frontend/.artifacts/` directory.
+
+## Interactive practice workspace — 15 December 2026
+
+The resumed workspace baseline passed 264 backend tests, a production build and the full Edge harness. The final backend run passed **268 tests with zero failures** and one existing Starlette test-client deprecation warning. A repeat of the independent exam audit accepted **2,160 of 2,511 candidates**, covering 18 objectives, 13 configurations, eight section shapes and 380 mechanical fingerprints. The maximum independent force difference was **6.992e−12 kN**. Generation mean/median/p95 on this machine was **1.75/1.41/3.80 ms**. These measurements exclude HTTP and rendering.
+
+**Confirmed corrections.** Previously, viewing a hint or solution after finishing could retroactively remove an independent completion, editing an answer could erase statistical evidence of an earlier correct check, and the worked summary omitted some requested beam and material quantities. Practice storage now preserves completion-time assistance and component history. The solution summary uses the same authoritative field values as the grader. Exact manufactured dimensions and grader-response validation have regression tests. A touch-enabled browser test also exposed interruptions when starting a second SVG stroke near selectable text. The renderer now owns those pointer gestures.
+
+**Browser and build evidence.** The final production build and Edge regression command exited zero. Edge passed the interactive practice workflows, **88 historical family/viewport cases** and **20 v3 exam viewport cases**. The suite captured light/dark workspace screenshots at 390×844, 768×1024, 940×800, 1280×720, 1440×900 and 1920×1080. The fitting/label regression also exercised 360 px width. Direct checks cover question generation, filtering and sharing, individual and whole grading, hints, worked solutions, timed expiry, scratchpad and bookmark recovery, touch pan, mouse drawing, keyboard selection, fullscreen, print visibility and storage failures. Manual inspection included the desktop and phone workspaces, a crossing, a retained cantilever section, and dark mobile beam and cross-section figures. See the ignored `frontend/.artifacts/` directory. The ten-mount hard diagram benchmark averaged 20.12 ms on the resumed baseline and 19.27 ms in the final run. This small sample includes browser and host variability.
+
+**Evidence limits.** The tested browser was Microsoft Edge on Windows with mobile viewport and touch emulation. Real iOS Safari, Firefox and assistive-technology usability remain unverified. Print checks exercised print-media visibility without a physical printer. Numerical answers and classifications are automatically graded; students compare their reasoning and freehand diagrams with the worked solution. Older saved attempts with unknown assistance timing cannot be classified retrospectively as independently solved.
+
+## V3 exam-oriented verification
+
+The baseline at the start of this change passed 231 backend tests, the frontend production build and 88 historical browser cases. The original force solver, independent constrained stiffness solver, geometry validators, exterior load-ray checks, section cuts, equation models and SVG truss renderer were retained. Earlier family-first generators are kept for reproducible links. The new generator selects a learning objective and compatible profile first. It uses small structures, chooses targets from verified solution paths and rejects questions that fail their specific objective.
+
+The deterministic exam audit used 90 seeds for each of eight categories at three difficulties. **2,160 exercises passed from 2,511 candidate attempts**. There were 351 rejections (14.0%), zero exhausted requests and zero independent force disagreements outside the existing absolute/relative 1e-8 tolerances. The maximum difference was 6.992e-12 kN. Rejections comprised 92 unsuitable inverse sensitivities, 90 insufficient local deductions, 56 unsuitable bearing orientations, 43 missing meaningful force targets, 35 unloaded crossing targets, 21 designs without a distinct governing tensile member, 13 unsuitable section cuts and one elastic example outside its material range.
+
+| Objective group | Observed exercises |
+|---|---|
+| Support equilibrium | Conventional 93, wall 97, inclined 91, internal hinge 56 |
+| Joint analysis | Dependent joint calculations 101, equal loads 90, crossing bars 134 |
+| Sections | Single cut 196, two cuts 102 |
+| Zero-force identification | Local rules 154, successive elimination 150 |
+| Elasticity and sizing | Elastic response 153, single tensile design 102, shared section 50 |
+| Load transfer | Beam transfer 197, beam plus sizing 102 |
+| Inverse equilibrium | Specified reaction 193, specified member force 99 |
+
+All 18 objectives, 13 configurations and eight section shapes appeared. The corpus included 383 cantilevers, 384 Pratt trusses, 288 Warren bridges, 184 bowstrings, 159 towers, 154 Howe bridges, 143 gables, 134 crossing structures, 112 diamond trusses, 77 polygonal roofs, 56 portals, 47 overhangs and 39 inverted trusses. There were **380 engineering fingerprints and 320 normalized geometries**. A fingerprint identifies a combination of objective, configuration, bearing orientation/elevation, loading mechanism and section shape or analysis strategy. These counts describe the stratified corpus. They are not a measure of student-perceived novelty or exam difficulty.
+
+The audit checked forces against stiffness analysis, substituted independent forces into displayed structural equations, verified clear external load approaches and checked transferred beam loads with force and moment balance. Material checks independently calculated the net section area, axial stiffness, stress, strain, design capacity and capacity of the previous discrete size. Hand-calculated tests cover all eight section shapes, an exact manufacturing boundary, axial contraction, three beam load cases, inverse calibration and both a determinate and a singular two-pin example.
+
+The final backend run passed **254 tests**, with one upstream Starlette test-client deprecation warning. Across the corpus, generation mean/median/p95 times were 0.89/0.79/1.78 ms. In a separate 240-request medium joint-practice benchmark, v2 Warren problems averaged 0.79 ms and v3 objective-selected problems averaged 0.88 ms. These timings exclude HTTP, rendering and optional browser redraws. The benchmark compares two different workloads and does not establish a general speedup or slowdown.
+
+The browser harness covers 88 historical and 20 v3 family/item/viewport cases. The exam cases include 360 px and 1280 px wide layouts, inverse givens, a two-pin portal, crossing bars, a beam, material sections and solution reveal. Manual screenshot inspection identified crowded half-metre station dimensions on the tapered tower. The renderer now groups equal narrow station intervals and places colliding dimension text on additional rows. Browser captures are stored under the ignored `frontend/.artifacts` directory.
+
 ## Architecture and checkpoints
 
 The baseline passed 191 backend tests. Its equilibrium solve and residual reused one assembly, the API recomputed solved examples, the section finder enumerated every subset even after finding small valid cuts, and coupled joint steps omitted their equations. Distinct modules now own the immutable model, equilibrium matrix, validation/solve, worked derivations and generator. Existing solver imports continue to work. API handlers reuse the accepted solution within each request. The section search stops after examining all candidates of the smallest successful size. There is no persisted solution cache.

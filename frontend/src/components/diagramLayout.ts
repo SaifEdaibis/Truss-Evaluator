@@ -1,3 +1,4 @@
+import type {Problem} from '../api';
 export type Point = { x: number; y: number };
 export type Segment = { a: Point; b: Point };
 export type Rect = { left: number; right: number; top: number; bottom: number };
@@ -93,3 +94,17 @@ export function arrowTextCandidates(segment: Segment, text: string, font: string
       normal.y*clearance*side+tangent.y*along,'middle'))));
 }
 
+/** Open a gap only on the designated unconnected bar when both bars are visible. */
+export function barSegments(m:Problem['members'][number],bars:Problem['members'],points:Record<string,Point>,crossings= [] as string[][]):Segment[]{
+  const a=points[m.start],b=points[m.end],cross=crossings.find(pair=>pair[0]===m.id);
+  const other=cross&&bars.find(candidate=>candidate.id===cross[1]);
+  if(other){
+    const c=points[other.start],d=points[other.end],rx=b.x-a.x,ry=b.y-a.y,sx=d.x-c.x,sy=d.y-c.y;
+    const den=rx*sy-ry*sx,t=((c.x-a.x)*sy-(c.y-a.y)*sx)/den;
+    if(Math.abs(den)>1e-9&&t>0&&t<1){
+      const half=Math.min(9/Math.hypot(rx,ry),t/2,(1-t)/2);
+      return [{a,b:{x:a.x+rx*(t-half),y:a.y+ry*(t-half)}},{a:{x:a.x+rx*(t+half),y:a.y+ry*(t+half)},b}];
+    }
+  }
+  return [{a,b}];
+}

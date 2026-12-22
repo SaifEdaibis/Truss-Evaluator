@@ -183,7 +183,7 @@ def zero_rules(t: Truss) -> list[dict]:
                 detail=("One remaining force cannot balance." if len(bars)==1 else
                         "Two noncollinear forces cannot balance." if len(bars)==2 else
                         "Resolve perpendicular to the two collinear bars.")
-                steps.append({"title":f"Zero-force rule at {j.id}","detail":
+                steps.append({"title":f"Zero-force rule at {j.id}", "joint":j.id, "detail":
                     f"Joint {j.id} is unloaded and unsupported. Omit previously established zero forces. "+detail,
                     "values":{m.id:0.0 for m in zeros}})
                 active=[m for m in active if m not in zeros]

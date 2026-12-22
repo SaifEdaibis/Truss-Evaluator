@@ -112,14 +112,12 @@ def _solution_steps(t: Truss, forces: dict[str, float], reactions: dict[str, flo
         external[jid][1] += ny*value
 
     reaction_ids = list(reactions)
-    if len(reaction_ids) != 3:
-        raise InvalidTruss("A determinate planar truss must have exactly three reaction components")
     pivot = coords[t.supports[0].joint]
     rhs = [-sum(load.fx for load in t.loads), -sum(load.fy for load in t.loads), 0.0]
     for load in t.loads:
         point = coords[load.joint]
         rhs[2] -= (point.x-pivot.x)*load.fy - (point.y-pivot.y)*load.fx
-    matrix = np.zeros((3, 3))
+    matrix = np.zeros((3, len(reaction_ids)))
     for col, key in enumerate(reaction_ids):
         jid, nx, ny = basis[key]
         point = coords[jid]
@@ -133,6 +131,31 @@ def _solution_steps(t: Truss, forces: dict[str, float], reactions: dict[str, flo
         "title": "Support reactions",
         "detail": f"Apply whole-truss equilibrium. Take moments about support {t.supports[0].joint}, then solve the three reaction equations.",
         "equations": reaction_equations, "values": reactions, "show_reactions": True}]
+
+    if len(reaction_ids) == 4:
+        # At an articulation, the pin transmits force but no couple. Taking
+        # moments of one half about that joint eliminates both hinge components.
+        from .equilibrium import hinge_partition
+        partition = hinge_partition(t)
+        if partition:
+            hinge, side = partition
+            center = coords[hinge]
+            def arm(jid, fx, fy):
+                p = coords[jid]
+                return (p.x-center.x)*fy - (p.y-center.y)*fx
+            terms = [{"unknown": key, "coefficient": arm(jid,nx,ny)}
+                     for key,(jid,nx,ny) in basis.items() if jid in side]
+            target = -sum(arm(l.joint,l.fx,l.fy) for l in t.loads if l.joint in side)
+            reaction_equations.append({"axis":"moment","joint":hinge,"terms":terms,"rhs":target})
+            steps[0]["detail"] = (f"Each base pin has two reaction components. Balance the whole structure in x and y "
+                f"and take moments about {pivot.id}. Isolate joints {', '.join(sorted(side))} with hinge {hinge}. "
+                f"Take moments of this half about {hinge} for the fourth equation.")
+        else:
+            A,b,names = _assemble(t)
+            steps[0].update(detail="Use simultaneous joint equilibrium to determine the four pin reactions and axial forces.",
+                equations=[{"joint":t.joints[i//2].id,"axis":("x","y")[i%2],"rhs":float(b[i]),
+                            "terms":[{"unknown":k,"coefficient":float(c)} for k,c in zip(names,row) if c]}
+                           for i,row in enumerate(A)],values={**forces,**reactions})
 
     for support in t.supports:
         if support.kind != "pin" and support.surface_deg is not None:

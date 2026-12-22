@@ -55,7 +55,7 @@ def verify(truss, result):
                          "tension" if expected[key] > 0 else "compression"), key
     for step in result["steps"]:
         for eq in step.get("equations", []):
-            lhs = sum(t["coefficient"] * expected[t["unknown"]] for t in eq["terms"])
+            lhs = step.get("trial_scale", 1) * sum(t["coefficient"] * expected[t["unknown"]] for t in eq["terms"])
             assert isclose(lhs, eq["rhs"], rel_tol=1e-8, abs_tol=1e-8), step["title"]
     return max(abs(actual[key]-expected[key]) for key in actual)
 

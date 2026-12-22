@@ -72,8 +72,8 @@ def _validated_system(truss: Truss) -> tuple[np.ndarray, np.ndarray, list[str]]:
         raise InvalidTruss("Duplicate members connect the same pair of joints")
     if any(not _is_finite_number(load.fx) or not _is_finite_number(load.fy) for load in truss.loads):
         raise InvalidTruss("Applied loads must be finite numbers")
-    if len(truss.supports) != 2 or sum(s.kind == "pin" for s in truss.supports) != 1:
-        raise InvalidTruss("Expected one pin and one roller or rocker")
+    if len(truss.supports) != 2 or not any(s.kind == "pin" for s in truss.supports):
+        raise InvalidTruss("Expected two supports including a pin")
     if any((load.fx == 0) == (load.fy == 0) for load in truss.loads):
         raise InvalidTruss("Applied loads must be nonzero and axis aligned")
     if m + r != 2 * j:

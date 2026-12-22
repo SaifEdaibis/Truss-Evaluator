@@ -1,3 +1,4 @@
+import type {Problem} from '../api';
 import { DIAGRAM_TYPE, measureTextWidth, rectGap, type Rect, type Segment } from './diagramLayout';
 
 export type DimensionLabel = { text: string; x: number; y: number; anchor: 'start'|'middle'|'end'; rect: Rect };
@@ -91,4 +92,19 @@ export function buildVerticalDimensionPlan(
   }
   return {levels,segments,labels};
 }
-
+/** Taking moments about the pin eliminates both pin reactions. A vertical
+ * force needs only an x arm, and a horizontal force needs only a y arm.
+ * This reduction applies exclusively to whole-truss reaction questions. */
+export function reactionStations(p:Problem){
+ const pin=p.supports.find(s=>s.kind==='pin'),bearing=p.supports.find(s=>s.kind!=='pin');
+ if(!pin||!bearing||p.supports.length!==2)return null;
+ const horizontal=new Set([pin.joint]),vertical=new Set([pin.joint]);
+ for(const load of p.loads){
+  if(load.fy)horizontal.add(load.joint);
+  if(load.fx)vertical.add(load.joint);
+ }
+ const a=(bearing.surface_deg??0)*Math.PI/180;
+ if(Math.abs(Math.cos(a))>1e-9)horizontal.add(bearing.joint);
+ if(Math.abs(Math.sin(a))>1e-9)vertical.add(bearing.joint);
+ return {x:p.joints.filter(j=>horizontal.has(j.id)),y:p.joints.filter(j=>vertical.has(j.id))};
+}

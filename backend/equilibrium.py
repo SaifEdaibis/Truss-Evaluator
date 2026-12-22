@@ -6,6 +6,26 @@ import numpy as np
 from .model import Truss, InvalidTruss
 
 
+def hinge_partition(truss: Truss):
+    """Find an internal joint separating the two supports, if one exists."""
+    left,right = (s.joint for s in truss.supports)
+    neighbours = {j.id:set() for j in truss.joints}
+    for m in truss.members:
+        neighbours[m.start].add(m.end)
+        neighbours[m.end].add(m.start)
+    for hinge in neighbours:
+        if hinge in (left,right):
+            continue
+        side, todo = {left}, [left]
+        while todo:
+            for jid in neighbours[todo.pop()] - side - {hinge}:
+                side.add(jid)
+                todo.append(jid)
+        if right not in side:
+            return hinge,side
+    return None
+
+
 def _assemble(truss: Truss) -> tuple[np.ndarray, np.ndarray, list[str]]:
     joints = {j.id: j for j in truss.joints}
     unknowns = [m.id for m in truss.members]
